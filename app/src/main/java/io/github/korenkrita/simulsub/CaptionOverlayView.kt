@@ -120,6 +120,8 @@ class CaptionOverlayView(ctx: Context, private val interactive: Boolean) : Linea
     fun setShown(ja: Boolean, stats: Boolean) {
         showSwitch(jaBtn, ja, "显示原文"); showSwitch(statsBtn, stats, "显示识别和翻译用时")
     }
+    /** 关闭翻译: the recognised text is the only line, so the 原文 switch has nothing to toggle. */
+    fun setTranslationOff(off: Boolean) { jaBtn.visibility = if (off) GONE else VISIBLE }
     private fun lightView() = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f); setTextColor(0xFFDADCE0.toInt())
         gravity = Gravity.CENTER_VERTICAL; compoundDrawablePadding = dp(4f).toInt()

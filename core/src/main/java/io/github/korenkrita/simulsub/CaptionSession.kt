@@ -18,6 +18,8 @@ interface SessionPrefs {
     val finalOnly: Boolean
     val showJa: Boolean
     val showStats: Boolean
+    /** true: no translation at all; the caption shows the recognised text in the translation's style */
+    val translationOff: Boolean get() = false
     val scene: Scene
     val sourceLang: Lang?
     val targetLang: Target
@@ -340,11 +342,14 @@ class CaptionSession(private val host: SessionHost) {
             /** A setup for [s] and the warnings it comes with; null: stopped, or overtaken (the newer change builds). */
             fun make(s: Snap, version: Int, wait: Boolean): Built? {
                 val notices = mutableListOf<String>()
+                // 关闭翻译: no translator is built at all (no BYOK probe either); the pipeline shows the ASR text.
                 // BYOK needs its probe; a traditional channel is ready as it is (no key, no thinking switch)
                 val mt: Mt
                 val used: Any
                 val ev: Map<String, Any?>
-                if (s.mtProvider == MtProvider.BYOK) {
+                if (s.translationOff) {
+                    mt = NoMt; used = "off"; ev = mapOf("mt_engine" to "off")
+                } else if (s.mtProvider == MtProvider.BYOK) {
                     val b = byok(s, version, wait, notices) ?: return null
                     mt = b.first; used = b.second; ev = b.third
                 } else {
@@ -358,7 +363,7 @@ class CaptionSession(private val host: SessionHost) {
                 }
                 if (wantJev && judge == null) notices += "⚠ 在线 Decisions 模型辅助已暂停：" +
                     if (s.provider == JevProvider.CUSTOM) "自定义服务的地址或模型还没填好" else "还没填 ${s.provider.label} 的 key"
-                return Built(Setup(mt, s.scene, s.source, s.target, judge, s.dedupe, s.contextN, version),
+                return Built(Setup(mt, s.scene, s.source, s.target, judge, s.dedupe, s.contextN, version, s.translationOff),
                     notices.joinToString("  ·  "), used, ev)
             }
             /** Log a built setup that is now in use: its translator details, and [change] = also as a config_change of [s]. */
@@ -411,10 +416,11 @@ class CaptionSession(private val host: SessionHost) {
                 target = first.target,
                 judge = first.judge,
                 judgeEnds = jevEnds,
-                checkTranslations = jevCheck,
+                checkTranslations = jevCheck && !first.translationOff,
                 dedupeJoin = first.dedupeJoin,
                 previousSentences = first.previousSentences,
                 setupVersion = first.version,
+                translationOff = first.translationOff,
                 log = { e -> sl?.write(e) },
                 drafts = { !prefs.finalOnly }, // "only finished sentences" saves the draft work, not just hides it
                 onService = { jev, c ->
@@ -592,8 +598,9 @@ class CaptionSession(private val host: SessionHost) {
     }
 
     private fun onCaption(c: Caption, log: SessionLog?) {
-        // a failed translation is kept as shown ("[翻译失败] …"); a segment with nothing to show is not a sentence
-        if (c.isFinal && c.zh.isNotEmpty()) transcript?.sentence(c.segmentId, c.ja, c.zh)
+        // a failed translation is kept as shown ("[翻译失败] …"); a segment with nothing to show is not a sentence.
+        // 关闭翻译: no translation line to write (the source is the caption)
+        if (c.isFinal && c.zh.isNotEmpty()) transcript?.sentence(c.segmentId, c.ja, if (c.zh == c.ja) "" else c.zh)
         val t = c.timing
         // timings only: the text of what was said stays out of logcat (it goes to the session log when that is on)
         host.logInfo("seg=${c.segmentId}.${c.revision}${if (c.isFinal) "F" else "d"} audio=${t.audioMs} wait=${t.segmentWaitMs} " +
@@ -615,7 +622,12 @@ class CaptionSession(private val host: SessionHost) {
         // "only finished sentences": drafts are hidden (and a draft already on screen disappears), read live from prefs
         val shown = board.snapshot().let { s -> if (prefs.finalOnly) s.filter { it.isFinal } else s }
         val showJa = prefs.showJa
-        val lines = shown.map { CaptionLine(it.zh, if (showJa) it.ja else null, it.isFinal, it.segmentId) }
+        val translationOff = prefs.translationOff
+        // 关闭翻译: the recognised text is the only line, in the translation's place (its larger size and colour)
+        val lines = shown.map {
+            if (translationOff) CaptionLine(it.ja?.takeIf { ja -> ja.isNotEmpty() } ?: it.zh, null, it.isFinal, it.segmentId)
+            else CaptionLine(it.zh, if (showJa) it.ja else null, it.isFinal, it.segmentId)
+        }
         // status messages (loading, errors, overload) always show; timings only when enabled in settings
         val diag = buildString {
             if (status.isNotEmpty()) append(status)
@@ -625,14 +637,15 @@ class CaptionSession(private val host: SessionHost) {
             if (logWarned) append("${if (isNotEmpty()) "  ·  " else ""}⚠ 日志写入失败，本次日志不完整")
             if (transcriptFailed || transcript?.failed == true) append("${if (isNotEmpty()) "  ·  " else ""}⚠ 字幕文本保存失败，本次文本不完整")
             // a failing service stays shown, also with timings off; one that works says nothing here
-            serviceWarning(mtState, jevNow(), jevEndsOn, jevCheckOn, host.clock(), System.currentTimeMillis())?.let {
+            serviceWarning(if (translationOff) null else mtState, jevNow(), jevEndsOn, jevCheckOn, host.clock(), System.currentTimeMillis())?.let {
                 append("${if (isNotEmpty()) "  ·  " else ""}$it")
             }
             // an operational status (stopped, error) must never be pushed out of the capped area by timings
             if (prefs.showStats && status.isEmpty()) shown.lastOrNull()?.let { c ->
                 val t = c.timing
                 if (isNotEmpty()) append("  ·  ")
-                append("识别 ${t.asrMs}ms · 翻译 ${t.mtMs}ms")
+                append("识别 ${t.asrMs}ms")
+                if (!translationOff) append(" · 翻译 ${t.mtMs}ms")
                 // capture → this text update, for the caption actually rendered now ("~": read time, not capture time)
                 lastUpdateMs[c.segmentId to c.revision]?.let { ms ->
                     append(" · 延迟 ${if (c.timeEstimated) "~" else ""}${"%.1f".format(ms / 1000.0)}s")
@@ -644,8 +657,8 @@ class CaptionSession(private val host: SessionHost) {
         val jevOn = jevEndsOn || jevCheckOn
         val clock = host.clock(); val wall = System.currentTimeMillis()
         host.show(if (lines.isEmpty() && status.isEmpty()) listOf(CaptionLine(if (paused) "已暂停" else "正在听…", null, false)) else lines,
-            diag.ifEmpty { null }, light(mtState, true), light(jevNow, jevOn),
-            mtState?.let { reason(it, false, clock, wall) },
+            diag.ifEmpty { null }, light(mtState, !translationOff), light(jevNow, jevOn),
+            if (translationOff) null else mtState?.let { reason(it, false, clock, wall) },
             if (jevOn) jevNow?.let { reason(it, true, clock, wall) } else "未开启")
         // a pause on screen says "下一句重试" once it is over: show that then, without a request
         pauseTimer?.close(); pauseTimer = null
@@ -677,6 +690,8 @@ class CaptionSession(private val host: SessionHost) {
                 onSetupChange?.invoke()
             }
             "showJa", "showStats", "finalOnly" -> refresh()
+            // re-render the lines already on the board as source-only text, then rebuild for the next sentence
+            "translationOff" -> { refresh(); order?.changed(); onSetupChange?.invoke() }
             "keepSentences", "keepChars" -> main.post { if (board.setLimits(prefs.keepSentences, prefs.keepChars)) refresh() }
             // translation settings: the session rebuilds its setup off the UI thread, from the next sentence on
             in setupKeys -> { order?.changed(); onSetupChange?.invoke() }
@@ -712,13 +727,16 @@ class CaptionSession(private val host: SessionHost) {
         val contextN = if (prefs.contextOn) prefs.contextSentences else 0
         /** the channel this setup translates with */
         val mtProvider = prefs.mtProvider
+        /** no translation at all: no channel needs to be ready, nothing is sent */
+        val translationOff = prefs.translationOff
         // the BYOK fields from one read; an unfilled profile in settings keeps the service already in use
         val byok = prefs.byokService()?.takeIf { it.model.isNotEmpty() } ?: fallback
         /**
-         * The channel can run: a BYOK profile with an address and a model, or a traditional channel with a preset
-         * target language (a typed "custom:…" one has no code to send the traditional services).
+         * The channel can run: 关闭翻译 always can; otherwise a BYOK profile with an address and a model, or a
+         * traditional channel with a preset target language (a typed "custom:…" one has no code to send them).
          */
-        val mtReady = if (mtProvider == MtProvider.BYOK) byok != null && byok.model.isNotEmpty() else target.lang != null
+        val mtReady = translationOff ||
+            (if (mtProvider == MtProvider.BYOK) byok != null && byok.model.isNotEmpty() else target.lang != null)
         fun mtProblem(): String = if (mtProvider == MtProvider.BYOK)
             "⚠ LLM API 还没填完整（地址、模型 ID），请到设置「翻译」里填好"
         else "⚠ 传统翻译只支持预设的字幕语言：请在首页把「字幕翻译成」改成一种预设语言，或换回 LLM 配置"
@@ -743,6 +761,7 @@ class CaptionSession(private val host: SessionHost) {
             "jev" to jevKey?.let { provider.name }, "jev_model" to jevKey?.let { jevModel },
             "jev_url" to jevKey?.let { if (provider == JevProvider.CUSTOM) jevUrl else null },
             "dedupe_join" to dedupe, "context_sentences" to contextN,
+            "translation_off" to translationOff,
             "mt_provider" to mtProvider.name, "mt_model" to byok?.model, "mt_url" to byok?.url)
     }
 
@@ -752,7 +771,7 @@ class CaptionSession(private val host: SessionHost) {
          * then bumps byokSaved, so a half-saved address or model never becomes a setup. jevKey:* is matched apart.
          */
         private val setupKeys = setOf("scene", "scenes", "contextOn", "contextSentences", "dedupeJoin", "jevProvider", "jevCustom",
-            "sourceLang", "targetLang", "mtProvider")
+            "sourceLang", "targetLang", "mtProvider", "translationOff")
         // Apple silicon: four of the performance cores (M4 Pro: a 7 s recognition 53 -> 44 ms against 2 threads; 6 gave
         // 41 ms), and four threads on a Windows PC too. 8 Gen 3 (1×X4 + 5×A720 + 2×A520): four threads fit on the big
         // cores; not measured on a phone.

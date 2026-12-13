@@ -411,6 +411,20 @@
                         <View style="@style/RowDivider" />
 
                         <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/switchTranslateOff"
+                            style="@style/RowSwitch"
+                            android:text="关闭翻译" />
+
+                        <TextView
+                            style="@style/RowSub"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:paddingBottom="10dp"
+                            android:text="只显示识别出的字幕，不调用翻译；原文改用译文的字号显示，「同时显示原文」这时不起作用。" />
+
+                        <View style="@style/RowDivider" />
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
                             android:id="@+id/switchStats"
                             style="@style/RowSwitch"
                             android:text="显示识别和翻译用时" />

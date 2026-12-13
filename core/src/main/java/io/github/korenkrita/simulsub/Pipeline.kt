@@ -127,6 +127,12 @@ interface Mt {
     fun cancel()
 }
 
+/** 关闭翻译: nothing is built and nothing is sent; [Pipeline] shows the recognised text as the only caption line. */
+object NoMt : Mt {
+    override fun translate(prompt: String): MtResult? = null
+    override fun cancel() {}
+}
+
 /**
  * What a segment is translated with: the translator, the Jev client and the prompt settings. Immutable; the
  * session swaps in a new one when the user changes a setting while subtitles run ([Pipeline.setSetup]).
@@ -146,6 +152,8 @@ class Setup(
     /** finished sentences given as context; 0 = none */
     val previousSentences: Int = Pipeline.PREVIOUS_SENTENCES,
     val version: Int = 0,
+    /** true: no translator is called; the recognised text is shown as the caption */
+    val translationOff: Boolean = false,
 )
 
 /**
@@ -203,6 +211,8 @@ class Pipeline(
     private val checkTranslations: Boolean = false,
     /** [Setup.version] of the constructor's settings (the first setup) */
     setupVersion: Int = 0,
+    /** true: no translator is called; the recognised text is the caption */
+    translationOff: Boolean = false,
     /** Raw session events (asr / mt / jev) for the session log. Called on worker threads; must not block. */
     private val log: (Map<String, Any?>) -> Unit = {},
     /** Read live: false = "only finished sentences", display drafts are not recognized or translated at all. */
@@ -214,7 +224,7 @@ class Pipeline(
     private class MtJob(val q: Queued, val ja: String, val asrStartAt: Long, val asrEndAt: Long, val setup: Setup)
 
     /** The setup new segments take; see [Setup]. The constructor's settings are the first one. */
-    @Volatile private var current = Setup(mt, scene, source, target, judge, dedupeJoin, previousSentences, setupVersion)
+    @Volatile private var current = Setup(mt, scene, source, target, judge, dedupeJoin, previousSentences, setupVersion, translationOff)
     /** Every setup a pipeline worker may still call (current + those of segments in flight), so [stop] cancels all. */
     private val live: MutableSet<Setup> = java.util.concurrent.ConcurrentHashMap.newKeySet<Setup>().apply { add(current) }
     /** The setup each recent segment took (ASR thread writes, MT / check threads read through their jobs). */
@@ -726,6 +736,20 @@ class Pipeline(
             if (!j.q.job.isFinal && skipDisplayDraft()) continue
             if (!j.q.job.isFinal) synchronized(lock) { sentDraft[j.q.job.segmentId] = j.ja }
             val job = j.q.job
+            // 关闭翻译: the recognised text itself is the caption; no translator, prompt, context or Jev check
+            if (j.setup.translationOff) {
+                val start = clock()
+                val zh = if (hasText(j.ja)) j.ja else ""
+                val end = clock()
+                val backlog = synchronized(lock) {
+                    if (job.isFinal) pendingFinalAudioMs -= audioMs(job)
+                    pendingFinals() + inFlightFinals
+                }
+                onCaption(caption(j, job.isFinal, job.revision, zh, start, end, 0))
+                if (job.isFinal) synchronized(lock) { inFlightFinals-- }
+                onBacklog(backlog - if (job.isFinal) 1 else 0)
+                continue
+            }
             val start = clock()
             val ctx = previousFor(job.segmentId, j.setup.previousSentences)
             // nothing to translate in a segment of only punctuation ("。" "…"): a translator answers it with commentary

@@ -88,6 +88,22 @@ class PipelineTest {
         assertEquals(listOf(1L, 2L, 3L, 4L, 5L), out.filter { it.isFinal }.map { it.segmentId })
     }
 
+    @Test
+    fun translationOffShowsAsrTextWithoutCallingMt() {
+        val out = Collections.synchronizedList(ArrayList<Caption>())
+        val done = CountDownLatch(1)
+        val mt = FakeMt(0)
+        val p = Pipeline(FakeAsr(), mt, { out.add(it); if (it.isFinal) done.countDown() }, translationOff = true)
+        p.start()
+        p.submit(job(1, 1, true, 123))
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        p.stop(); p.awaitStopped()
+        // the recognised text is both the source and the caption line; nothing was translated
+        assertEquals("ja123", out.last().ja)
+        assertEquals("ja123", out.last().zh)
+        assertTrue("translator must not be called: ${mt.calls}", mt.calls.isEmpty())
+    }
+
     /** Drafts every 700 ms, MT takes 900 ms: a draft must still reach the screen while the speaker talks. */
     @Test
     fun slowMtStillShowsDraftsBeforeTheFinal() {

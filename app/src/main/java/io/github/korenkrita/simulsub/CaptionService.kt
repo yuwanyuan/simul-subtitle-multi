@@ -310,6 +310,7 @@ class CaptionService : Service(), SessionHost {
         v.setFinalOnly(prefs.finalOnly)
         v.onToggleMode = { prefs.finalOnly = !prefs.finalOnly } // the listener below updates the button and captions
         v.setShown(prefs.showJa, prefs.showStats)
+        v.setTranslationOff(prefs.translationOff)
         v.onToggleJa = { prefs.showJa = !prefs.showJa }
         v.onToggleStats = { prefs.showStats = !prefs.showStats }
         // taller text / toolbar / rotation: pull the window back on screen once the new height is known
@@ -324,6 +325,7 @@ class CaptionService : Service(), SessionHost {
                 "widthFrac" -> (area().width() * prefs.widthFrac).toInt().let { if (it != cardW) { cardW = it; layout() } }
                 "heightFrac" -> if (captionH == 0) { applyHeight(); layout(); anchor(); savePlace() }
                 "showJa", "showStats" -> { v.setShown(prefs.showJa, prefs.showStats); session.prefChanged(key) }
+                "translationOff" -> { v.setTranslationOff(prefs.translationOff); session.prefChanged(key) }
                 "palette" -> v.setColors(CaptionOverlayView.palette(prefs.palette))
                 "finalOnly" -> { v.setFinalOnly(prefs.finalOnly); session.prefChanged(key) }
                 // the captions and the translation settings are the session's

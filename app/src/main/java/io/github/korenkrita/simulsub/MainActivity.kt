@@ -467,7 +467,9 @@ class MainActivity : Activity() {
     /** The home card's last row: the translator in use (or that none is set up yet); opens 设置 › 翻译. */
     private fun renderService() {
         val provider = prefs.mtProvider
-        findViewById<TextView>(R.id.serviceText).text = if (provider != MtProvider.BYOK) {
+        findViewById<TextView>(R.id.serviceText).text = if (prefs.translationOff) {
+            "翻译：已关闭（只显示识别字幕）"
+        } else if (provider != MtProvider.BYOK) {
             "翻译：${provider.label}"
         } else {
             val host = ByokTranslator.chatUrl(prefs.byokUrl).second?.let { android.net.Uri.parse(it).host }
@@ -843,39 +845,47 @@ class MainActivity : Activity() {
         renderTranslation(box, running)
 
         box = group(root, "内容")
-        box.addView(label("内容类型"))
-        // the scenes: the built-ins and the user's own; 编辑 the one in use, 新建 another (a running session: from the
-        // next sentence)
-        val scenes = prefs.scenes
-        val scene = prefs.scene
-        box.addView(dropdown(scenes.map { it.label }, scenes.indexOfFirst { it.id == scene.id }.coerceAtLeast(0), true) {
-            if (scenes[it].id != prefs.scene.id) { prefs.scene = scenes[it]; main.post { renderTranslate() } }
-        }.apply { contentDescription = "内容类型" })
-        box.addView(LinearLayout(this).apply {
-            gravity = Gravity.END
-            addView(pillButton("编辑") { editScene(scene) })
-            addView(pillButton("新建") { editScene(null) }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = (8 * dpx).toInt() })
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = (6 * dpx).toInt() })
-        box.addView(hint(scene.summary(prefs.targetLang)))
+        if (prefs.translationOff || prefs.mtProvider != MtProvider.BYOK) {
+            // these settings only reach the LLM prompt: a traditional channel translates sentence by sentence and
+            // 关闭翻译 sends nothing at all, so leaving the editors on screen would promise something they cannot do
+            box.addView(hint(if (prefs.translationOff)
+                "「关闭翻译」已打开：字幕只显示识别出的文字，内容类型、背景说明、术语表和结合上文都不参与。想恢复翻译，到「字幕 › 显示」关掉「关闭翻译」。"
+            else "传统翻译逐句直译，不参考内容类型、背景说明、术语表和上文；这些设置只在用上面的 LLM 配置时生效。想用术语表，请切换回 LLM 配置。"))
+        } else {
+            box.addView(label("内容类型"))
+            // the scenes: the built-ins and the user's own; 编辑 the one in use, 新建 another (a running session: from the
+            // next sentence)
+            val scenes = prefs.scenes
+            val scene = prefs.scene
+            box.addView(dropdown(scenes.map { it.label }, scenes.indexOfFirst { it.id == scene.id }.coerceAtLeast(0), true) {
+                if (scenes[it].id != prefs.scene.id) { prefs.scene = scenes[it]; main.post { renderTranslate() } }
+            }.apply { contentDescription = "内容类型" })
+            box.addView(LinearLayout(this).apply {
+                gravity = Gravity.END
+                addView(pillButton("编辑") { editScene(scene) })
+                addView(pillButton("新建") { editScene(null) }, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = (8 * dpx).toInt() })
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = (6 * dpx).toInt() })
+            box.addView(hint(scene.summary(prefs.targetLang)))
 
-        // translation context: on/off and how many finished sentences (a running session: from the next sentence)
-        val ctxCount = label("")
-        val ctxSlider = com.google.android.material.slider.Slider(this).apply {
-            valueFrom = 1f; valueTo = Pipeline.MAX_PREVIOUS_SENTENCES.toFloat(); stepSize = 1f; isTickVisible = false
-            value = prefs.contextSentences.toFloat()
+            // translation context: on/off and how many finished sentences (a running session: from the next sentence)
+            val ctxCount = label("")
+            val ctxSlider = com.google.android.material.slider.Slider(this).apply {
+                valueFrom = 1f; valueTo = Pipeline.MAX_PREVIOUS_SENTENCES.toFloat(); stepSize = 1f; isTickVisible = false
+                value = prefs.contextSentences.toFloat()
+            }
+            fun showCtx() {
+                ctxCount.text = "参考前面 ${prefs.contextSentences} 句"
+                ctxCount.visibility = if (prefs.contextOn) View.VISIBLE else View.GONE
+                ctxSlider.visibility = ctxCount.visibility
+            }
+            switchRow(box, "结合上文来翻译", "翻译每句话时，把前面刚说过的几句一起交给翻译参考，帮助它理解人称、指代和省略的内容。参考的句子越多，翻译要处理的文字越多，可能更慢。",
+                prefs.contextOn) { prefs.contextOn = it; showCtx() }
+            box.addView(ctxCount)
+            box.addView(ctxSlider)
+            ctxSlider.addOnChangeListener { _, v, user -> if (user) { prefs.contextSentences = v.toInt(); showCtx() } }
+            showCtx()
         }
-        fun showCtx() {
-            ctxCount.text = "参考前面 ${prefs.contextSentences} 句"
-            ctxCount.visibility = if (prefs.contextOn) View.VISIBLE else View.GONE
-            ctxSlider.visibility = ctxCount.visibility
-        }
-        switchRow(box, "结合上文来翻译", "翻译每句话时，把前面刚说过的几句一起交给翻译参考，帮助它理解人称、指代和省略的内容。参考的句子越多，翻译要处理的文字越多，可能更慢。",
-            prefs.contextOn) { prefs.contextOn = it; showCtx() }
-        box.addView(ctxCount)
-        box.addView(ctxSlider)
-        ctxSlider.addOnChangeListener { _, v, user -> if (user) { prefs.contextSentences = v.toInt(); showCtx() } }
-        showCtx()
 
         // -- how captions appear
         box = group(root, "字幕怎么出现")
@@ -1048,6 +1058,7 @@ class MainActivity : Activity() {
      */
     private fun renderTranslation(box: LinearLayout, running: Boolean) {
         val testing = byokTest != null || mtTest != null
+        if (prefs.translationOff) box.addView(note("「关闭翻译」已打开：字幕只显示识别出的文字，下面的翻译配置暂时不生效。想恢复翻译，到「字幕 › 显示」关掉「关闭翻译」。"))
         renderProfilePicker(box, running, testing)
         if (prefs.mtProvider == MtProvider.BYOK) renderByok(box, running) else renderTraditional(box, running, testing)
     }
@@ -1847,6 +1858,7 @@ class MainActivity : Activity() {
         val width = findViewById<Slider>(R.id.sliderWidth)
         val ja = findViewById<MaterialSwitch>(R.id.switchJa)
         val stats = findViewById<MaterialSwitch>(R.id.switchStats)
+        val translateOff = findViewById<MaterialSwitch>(R.id.switchTranslateOff)
         val lSize = findViewById<TextView>(R.id.labelSize)
         val lAlpha = findViewById<TextView>(R.id.labelAlpha)
         val lWidth = findViewById<TextView>(R.id.labelWidth)
@@ -1903,6 +1915,8 @@ class MainActivity : Activity() {
             width.value = (Math.round(prefs.widthFrac * 20) * 5f).coerceIn(40f, 100f)
             ja.isChecked = prefs.showJa
             stats.isChecked = prefs.showStats
+            translateOff.isChecked = prefs.translationOff
+            ja.isEnabled = !prefs.translationOff
             // only a real 0 is "auto": a small dragged height still shows as fixed (at least the first step)
             height.value = if (prefs.heightFrac <= 0f) 0f else (Math.round(prefs.heightFrac * 20) * 5f).coerceIn(5f, 40f)
             keepS.value = prefs.keepSentences.coerceIn(1, 6).toFloat()
@@ -1930,10 +1944,17 @@ class MainActivity : Activity() {
             preview.setMaxContentHeight((resources.displayMetrics.heightPixels * CaptionService.MAX_CAPTION_FRAC).toInt(), Int.MAX_VALUE)
             preview.setCaptionHeight((resources.displayMetrics.heightPixels * prefs.heightFrac).toInt())
             preview.layoutParams = FrameLayout.LayoutParams((findViewById<View>(R.id.previewStage).width.takeIf { it > 0 } ?: (resources.displayMetrics.widthPixels * 0.8f).toInt()).let { (it * width.value / 100f).toInt() }, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL)
+            val translateOffOn = prefs.translationOff
+            ja.isEnabled = !translateOffOn
+            val showOriginal = ja.isChecked && !translateOffOn
             preview.setLines(
-                listOf(CaptionOverlayView.Line("这一句已经说完，是正式字幕", if (ja.isChecked) "（这里显示原文）" else null, true),
-                    CaptionOverlayView.Line("正在说的这一句…", if (ja.isChecked) "（原文）" else null, false)),
-                if (stats.isChecked) "这里显示识别和翻译用了多久" else null,
+                if (translateOffOn) listOf(
+                    CaptionOverlayView.Line("这一句已经说完，是正式字幕", null, true),
+                    CaptionOverlayView.Line("正在说的这一句…", null, false))
+                else listOf(
+                    CaptionOverlayView.Line("这一句已经说完，是正式字幕", if (showOriginal) "（这里显示原文）" else null, true),
+                    CaptionOverlayView.Line("正在说的这一句…", if (showOriginal) "（原文）" else null, false)),
+                if (stats.isChecked) (if (translateOffOn) "这里显示识别用了多久" else "这里显示识别和翻译用了多久") else null,
             )
         }
         loadStyle = { load(); renderPalettes(); apply() }
@@ -1944,11 +1965,13 @@ class MainActivity : Activity() {
         width.addOnChangeListener { _, v, user -> if (user) { prefs.widthFrac = v / 100f; apply() } }
         ja.setOnCheckedChangeListener { _, v -> if (!loading) { prefs.showJa = v; apply() } }
         stats.setOnCheckedChangeListener { _, v -> if (!loading) { prefs.showStats = v; apply() } }
+        translateOff.setOnCheckedChangeListener { _, v -> if (!loading) { prefs.translationOff = v; ja.isEnabled = !v; apply(); renderTranslate() } }
         height.addOnChangeListener { _, v, user -> if (user) { prefs.heightFrac = v / 100f; apply() } }
         keepS.addOnChangeListener { _, v, user -> if (user) { prefs.keepSentences = v.toInt(); apply() } }
         keepC.addOnChangeListener { _, v, user -> if (user) { prefs.keepChars = v.toInt(); apply() } }
         findViewById<MaterialButton>(R.id.resetStyle).setOnClickListener {
             prefs.setStyle(13f, CaptionOverlayView.DEFAULT_ALPHA); prefs.widthFrac = Prefs.DEFAULT_WIDTH; prefs.showJa = true; prefs.showStats = true
+            prefs.translationOff = false
             prefs.keepSentences = CaptionBoard.DEFAULT_SENTENCES; prefs.keepChars = CaptionBoard.DEFAULT_CHARS; prefs.heightFrac = 0f
             prefs.palette = CaptionOverlayView.PALETTES[0].id; renderPalettes()
             prefs.overlayX = -1; prefs.overlayY = -1; prefs.overlayBottom = -1

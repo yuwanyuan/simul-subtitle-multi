@@ -54,6 +54,11 @@ class Prefs(ctx: Context) : SessionPrefs {
         get() = sp.getBoolean("showStats", true)
         set(v) = sp.edit().putBoolean("showStats", v).apply()
 
+    /** 关闭翻译: show only the recognised text, in the translation's larger style; nothing is sent to a translator */
+    override var translationOff: Boolean
+        get() = sp.getBoolean("translationOff", false)
+        set(v) = sp.edit().putBoolean("translationOff", v).apply()
+
     /** Overlay position (top-left, px); -1 = default */
     var overlayX: Int
         get() = sp.getInt("overlayX", -1)
@@ -235,10 +240,11 @@ class Prefs(ctx: Context) : SessionPrefs {
     val byokReady: Boolean get() = ByokTranslator.chatUrl(byokUrl).second != null && byokModel.isNotEmpty()
 
     /**
-     * The selected channel can start: a filled BYOK profile, or a traditional channel once the captions are in a
-     * preset language (the free services have no names for a typed "custom:…" target).
+     * The selected channel can start: 关闭翻译 always can; otherwise a filled BYOK profile, or a traditional
+     * channel once the captions are in a preset language (the free services have no names for a typed "custom:…").
      */
-    val mtReady: Boolean get() = if (mtProvider == MtProvider.BYOK) byokReady else targetLang.lang != null
+    val mtReady: Boolean get() = translationOff ||
+        if (mtProvider == MtProvider.BYOK) byokReady else targetLang.lang != null
 
     /**
      * The B站（免费）preset: a normal [LlmProfile] with the free Index endpoint pre-filled, created once (an upgrade
