@@ -24,7 +24,7 @@
   ASR 工作线程：ReazonSpeech zipformer（sherpa-onnx，int8 离线模型）
         │
         ▼
-  MT 工作线程：用户自备的 OpenAI 兼容翻译接口（BYOK，流式请求）
+  MT 工作线程：翻译配置 —— LLM API（BYOK，流式请求）或免费的微软 / Edge / 火山 / 有道传统渠道（逐句同步）
     • 可选开启 Jev 译文检查：发现明显误译时附带修正提示重译一次
         │
         ▼
@@ -46,6 +46,7 @@
 | `Segmenter.kt` | 语音分句状态机：周期草稿、停顿定稿、超长切分、短句合并等待、Jev 断句协同 |
 | `Pipeline.kt` | ASR 与 MT 双工作线程调度、过时草稿折叠、长句开头吞字补齐、滑动上文窗口、相同文本译文复用、过载保护 |
 | `Translation.kt` | 翻译提示词构建（面向前缀缓存排布）、场景与术语表管理、支持语言列表、BYOK 流式客户端与关闭思考参数自动探测 |
+| `MtTraditional.kt` | 免费传统翻译渠道（微软 Android 签名 / Edge / 火山 / 有道）的请求、签名与解析；`路由` 按顺序尝试 |
 | `Jev.kt` | TypeSafe Jev 客户端及「句尾是否说完」「译文是否译错」两个结构化判断定义 |
 | `SessionLog.kt` | 会话使用记录（JSONL）后台异步写入，采用 `.part` 临时文件并在正常结束时原子转正 |
 | `SessionLog.kt` 里的 `Transcript` | 字幕文本：每句定稿的原文和译文写成纯文本（`transcripts/`），独立开关；不改名，写入中也能查看、分享 |
