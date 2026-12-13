@@ -31,6 +31,8 @@ interface SessionPrefs {
     fun byokService(): ByokService?
     fun byokVariant(url: String, model: String): String?
     fun setByokVariant(url: String, model: String, name: String?)
+    /** The translator in use: the saved LLM API profile ([MtProvider.BYOK], the desktop's only) or a free traditional channel. */
+    val mtProvider: MtProvider get() = MtProvider.BYOK
 }
 
 /** The speech models a session runs on, released by its session thread when it ends. */
@@ -210,8 +212,8 @@ class CaptionSession(private val host: SessionHost) {
             val order = SetupOrder<ByokService, ByokTranslator.ThinkingOff?>(cancelLock).also { this.order = it }
             val v0 = order.version()
             val s0 = Snap(prefs, wantJev)
-            if (s0.byok == null || s0.byok.model.isEmpty()) {
-                setStatus("⚠ LLM API 还没填完整（地址、模型 ID），请到设置「翻译」里填好"); host.logWarn("byok incomplete"); return
+            if (!s0.mtReady) {
+                setStatus(s0.mtProblem()); host.logWarn("mt not ready"); return
             }
             val t0 = monoMs()
             val m = host.loadModels(ASR_THREADS).also { models = it }
@@ -233,7 +235,7 @@ class CaptionSession(private val host: SessionHost) {
                 .onFailure { host.logWarn("transcript", it); transcriptFailed = true; refresh() }.getOrNull()
             sl?.write(mapOf("ev" to "session_start", "app" to host.appVersion,
                 "jev_requested" to jevEnds, "jev_ends" to jevEnds, "jev_check" to jevCheck, "final_only" to prefs.finalOnly,
-                "mt_engine" to "byok",
+                "mt_engine" to s0.mtProvider.name.lowercase(),
                 "load_ms" to (t2 - t0)) + host.deviceInfo(s0.byok?.url) + s0.log())
 
             /**
@@ -284,8 +286,8 @@ class CaptionSession(private val host: SessionHost) {
                 }
             }
 
-            /** A built setup, the warnings it comes with, the BYOK service it really uses and its log entry. */
-            class Built(val setup: Setup, val notice: String, val byok: ByokService, val byokEv: Map<String, Any?>)
+            /** A built setup, the warnings it comes with, the translator really used (its light's identity) and its log entry. */
+            class Built(val setup: Setup, val notice: String, val mtId: Any, val mtEv: Map<String, Any?>)
 
             /**
              * The translator for BYOK and the service it uses. [wait]: probe a new service here (the start); otherwise
@@ -338,7 +340,17 @@ class CaptionSession(private val host: SessionHost) {
             /** A setup for [s] and the warnings it comes with; null: stopped, or overtaken (the newer change builds). */
             fun make(s: Snap, version: Int, wait: Boolean): Built? {
                 val notices = mutableListOf<String>()
-                val (mt, used, ev) = byok(s, version, wait, notices) ?: return null
+                // BYOK needs its probe; a traditional channel is ready as it is (no key, no thinking switch)
+                val mt: Mt
+                val used: Any
+                val ev: Map<String, Any?>
+                if (s.mtProvider == MtProvider.BYOK) {
+                    val b = byok(s, version, wait, notices) ?: return null
+                    mt = b.first; used = b.second; ev = b.third
+                } else {
+                    mt = MtTraditional(s.mtProvider); used = s.mtProvider
+                    ev = mapOf("mt_engine" to s.mtProvider.name.lowercase(), "mt_provider" to s.mtProvider.name)
+                }
                 // one Jev client for both features; no key = both paused until one is entered
                 // pauses count deep sleep: one kept across sessions ends at the time the service named
                 val judge = s.jevKey?.let {
@@ -349,12 +361,12 @@ class CaptionSession(private val host: SessionHost) {
                 return Built(Setup(mt, s.scene, s.source, s.target, judge, s.dedupe, s.contextN, version),
                     notices.joinToString("  ·  "), used, ev)
             }
-            /** Log a built setup that is now in use: its BYOK details, and [change] = also as a config_change of [s]. */
+            /** Log a built setup that is now in use: its translator details, and [change] = also as a config_change of [s]. */
             fun logUsed(b: Built, s: Snap, change: Boolean) {
-                sl?.write(mapOf("ev" to "byok") + b.byokEv)
+                sl?.write(mapOf("ev" to "byok") + b.mtEv)
                 // the service really in use: while a newly saved one is probed that is still the previous one
                 if (change) sl?.write(mapOf("ev" to "config_change", "setup" to b.setup.version) + s.log() +
-                    b.byokEv.filterKeys { it == "mt_url" || it == "mt_model" })
+                    b.mtEv.filterKeys { it == "mt_url" || it == "mt_model" || it == "mt_provider" })
             }
             // A change during the start probe overtakes it: build again from the newest settings (stop ends the loop).
             // Taken only while its version is still the newest, under the lock every change bumps it under, like a
@@ -365,17 +377,17 @@ class CaptionSession(private val host: SessionHost) {
             while (!stopping && (built == null || !order.publish(v) { true })) {
                 v = order.version()
                 val s = Snap(prefs, wantJev, firstSnap.byok)
-                if (s.byok == null || s.byok.model.isEmpty()) return
+                if (!s.mtReady) return
                 firstSnap = s
                 built = make(s, v, wait = true)
             }
             if (stopping || built == null) return
             val first = built.setup
             notice = built.notice
-            inUse = built.byok
+            inUse = built.mtId as? ByokService
             jevEndsOn = jevEnds; jevCheckOn = jevCheck
             // the services really in use (BYOK: the one its probe accepted, not a newly saved one still probed)
-            var mtId = built.byok; var jevId = firstSnap.jevId
+            var mtId = built.mtId; var jevId = firstSnap.jevId
             first.judge.let { j -> main.post { activeJudge = j; refresh() } }
             // the settings in use are not the ones session_start logged: say so, like a change while running
             logUsed(built, firstSnap, change = firstSnap !== s0)
@@ -427,14 +439,15 @@ class CaptionSession(private val host: SessionHost) {
                     val v = order.version()
                     if (v == published || stopping) return@Runnable
                     val s = Snap(prefs, wantJev, inUse)
-                    // BYOK is only switched by "保存", which checks the fields; a half-filled one keeps the current setup
-                    if (s.byok == null || s.byok.model.isEmpty()) return@Runnable
+                    // BYOK is only switched by "保存", which checks the fields; a half-filled one keeps the current setup.
+                    // A traditional channel is ready once a preset target language is chosen.
+                    if (!s.mtReady) return@Runnable
                     val b = make(s, v, wait = false) ?: return@Runnable
                     // the version check and the publication under the lock every change bumps the version under: a newer
                     // change or the session end either comes before (this setup is dropped) or after (it rebuilds again)
                     // another translator or Jev service: its light starts unknown (grey), never the old one's. The
                     // switch is queued on the main thread before the new setup can produce any result
-                    val m = b.byok; val j = s.jevId
+                    val m = b.mtId; val j = s.jevId
                     val mtNew = m != mtId; val jevNew = j != jevId
                     val judge = b.setup.judge
                     val activate = Runnable {
@@ -446,7 +459,7 @@ class CaptionSession(private val host: SessionHost) {
                     if (!order.publish(v) { pl.setSetup(b.setup) { main.post { activate.run() } } }) return@Runnable
                     mtId = m; jevId = j
                     published = v
-                    inUse = b.byok
+                    inUse = m as? ByokService
                     notice = b.notice
                     logUsed(b, s, change = true)
                     refresh()
@@ -697,8 +710,18 @@ class CaptionSession(private val host: SessionHost) {
         val target = prefs.targetLang
         val dedupe = prefs.dedupeJoin
         val contextN = if (prefs.contextOn) prefs.contextSentences else 0
+        /** the channel this setup translates with */
+        val mtProvider = prefs.mtProvider
         // the BYOK fields from one read; an unfilled profile in settings keeps the service already in use
         val byok = prefs.byokService()?.takeIf { it.model.isNotEmpty() } ?: fallback
+        /**
+         * The channel can run: a BYOK profile with an address and a model, or a traditional channel with a preset
+         * target language (a typed "custom:…" one has no code to send the traditional services).
+         */
+        val mtReady = if (mtProvider == MtProvider.BYOK) byok != null && byok.model.isNotEmpty() else target.lang != null
+        fun mtProblem(): String = if (mtProvider == MtProvider.BYOK)
+            "⚠ LLM API 还没填完整（地址、模型 ID），请到设置「翻译」里填好"
+        else "⚠ 传统翻译只支持预设的字幕语言：请在首页把「字幕翻译成」改成一种预设语言，或换回 LLM 配置"
         val provider = prefs.jevProvider
         // the address and its key from one read
         private val customService = if (provider == JevProvider.CUSTOM) prefs.jevCustomService() else null
@@ -720,7 +743,7 @@ class CaptionSession(private val host: SessionHost) {
             "jev" to jevKey?.let { provider.name }, "jev_model" to jevKey?.let { jevModel },
             "jev_url" to jevKey?.let { if (provider == JevProvider.CUSTOM) jevUrl else null },
             "dedupe_join" to dedupe, "context_sentences" to contextN,
-            "mt_model" to byok?.model, "mt_url" to byok?.url)
+            "mt_provider" to mtProvider.name, "mt_model" to byok?.model, "mt_url" to byok?.url)
     }
 
     companion object {
@@ -729,7 +752,7 @@ class CaptionSession(private val host: SessionHost) {
          * then bumps byokSaved, so a half-saved address or model never becomes a setup. jevKey:* is matched apart.
          */
         private val setupKeys = setOf("scene", "scenes", "contextOn", "contextSentences", "dedupeJoin", "jevProvider", "jevCustom",
-            "sourceLang", "targetLang")
+            "sourceLang", "targetLang", "mtProvider")
         // Apple silicon: four of the performance cores (M4 Pro: a 7 s recognition 53 -> 44 ms against 2 threads; 6 gave
         // 41 ms), and four threads on a Windows PC too. 8 Gen 3 (1×X4 + 5×A720 + 2×A520): four threads fit on the big
         // cores; not measured on a phone.

@@ -229,7 +229,7 @@ class MainActivity : Activity() {
         val sources = Lang.SOURCES
         fun weighted(v: View) = v.apply { layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
         // a running session takes a new language from the next sentence
-        box.addView(weighted(dropdown(sources.map { it?.zh ?: "不确定（让翻译自己判断）" }, sources.indexOf(prefs.sourceLang).coerceAtLeast(0), true, wrap = true) {
+        box.addView(weighted(dropdown(sources.map { it?.zh ?: "自动" }, sources.indexOf(prefs.sourceLang).coerceAtLeast(0), true, wrap = true) {
             if (prefs.sourceLang != sources[it]) { prefs.sourceLang = sources[it]; renderTranslate() }
         }).apply { contentDescription = "视频里说的是" })
         box.addView(TextView(this).apply {
@@ -262,7 +262,7 @@ class MainActivity : Activity() {
         }
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle("字幕翻译成")
-            .setMessage("写上想要的语言，会原样交给你填的 LLM 去翻译。")
+            .setMessage("写上想要的语言，会原样交给你填的 LLM 去翻译。传统翻译只支持预设语言，用不了自填的语言。")
             .setView(box)
             .setNegativeButton("取消", null)
             .setPositiveButton("确定") { _, _ ->
@@ -406,7 +406,7 @@ class MainActivity : Activity() {
         generate.setOnClickListener {
             if (generating) return@setOnClickListener
             val service = prefs.byokService()
-            if (service == null || service.model.isEmpty()) { status.text = "先在上面「LLM API」里填好服务并保存。"; return@setOnClickListener }
+            if (service == null || service.model.isEmpty()) { status.text = "先在上面「翻译配置」里选一个填好地址和模型 ID 的 LLM 配置并保存。"; return@setOnClickListener }
             val chat = service.url
             val label = name.text.toString().trim()
             if (label.isEmpty() && background.text.isBlank()) { status.text = "先写名字或背景说明，LLM 才知道要哪类术语。"; return@setOnClickListener }
@@ -464,14 +464,18 @@ class MainActivity : Activity() {
         }
     }
 
-    /** The home card's last row: the LLM API translations go to (or that none is set up yet); opens 设置 › 翻译. */
+    /** The home card's last row: the translator in use (or that none is set up yet); opens 设置 › 翻译. */
     private fun renderService() {
-        val host = ByokTranslator.chatUrl(prefs.byokUrl).second?.let { android.net.Uri.parse(it).host }
-        findViewById<TextView>(R.id.serviceText).text =
+        val provider = prefs.mtProvider
+        findViewById<TextView>(R.id.serviceText).text = if (provider != MtProvider.BYOK) {
+            "翻译：${provider.label}"
+        } else {
+            val host = ByokTranslator.chatUrl(prefs.byokUrl).second?.let { android.net.Uri.parse(it).host }
             if (prefs.byokReady) {
                 val p = prefs.byokProfile.name.takeIf { prefs.byokProfiles.size > 1 }
                 "翻译：" + (if (p != null) "$p · " else "") + "${prefs.byokModel} · $host"
             } else "翻译：还没填 LLM API"
+        }
         findViewById<View>(R.id.serviceRow).setOnClickListener { openTranslate() }
     }
 
@@ -523,6 +527,7 @@ class MainActivity : Activity() {
         manualCheckStopped = isChangingConfigurations && updater.checkingManual
         updater.destroy()
         byokTest?.cancel(); byokTest = null
+        mtTest?.cancel(); mtTest = null
         alive = false // a download's settle-post must not re-render into the dead screen; a new screen re-renders itself
         super.onDestroy()
     }
@@ -578,10 +583,16 @@ class MainActivity : Activity() {
                 primary.setOnClickListener { openModels() }
                 return
             }
-            if (!prefs.byokReady) {
-                // nothing else to set up: without an LLM API there is nothing to start, so the one action goes there
-                status(R.color.warn, "先填翻译用的 LLM API", "填好服务地址、模型 ID 和 API Key，点「测试连接」，就能开始。")
-                primary.text = "去填写"; primary.setIconResource(R.drawable.ic_settings)
+            if (!prefs.mtReady) {
+                // nothing else to set up: without a usable translator there is nothing to start, so the one action goes there
+                if (prefs.mtProvider != MtProvider.BYOK) {
+                    status(R.color.warn, "先选一种预设的字幕语言", "传统翻译只支持预设语言。请在首页把「字幕翻译成」改成中文、英语、日语等预设语言，或到「设置 › 翻译」换回 LLM 配置。")
+                    primary.text = "去修改"
+                } else {
+                    status(R.color.warn, "先填翻译用的 LLM API", "填好服务地址、模型 ID 和 API Key，点「测试连接」，就能开始。")
+                    primary.text = "去填写"
+                }
+                primary.setIconResource(R.drawable.ic_settings)
                 primary.backgroundTintList = ColorStateList.valueOf(getColor(R.color.brand))
                 onPrimary(R.color.on_brand)
                 primary.setOnClickListener { openTranslate() }
@@ -824,12 +835,12 @@ class MainActivity : Activity() {
         root.removeAllViews()
         val running = CaptionService.running
         translateRunning = running
-        if (running) root.addView(note("字幕正在运行：内容类型、结合上文、去掉重复的字、LLM API（切换配置或点保存后）和 Jev 在线模型服务、key 改了从下一句开始生效；智能断句和检查译文从下次开始字幕时生效；显示方式马上生效。"), LinearLayout.LayoutParams(
+        if (running) root.addView(note("字幕正在运行：内容类型、结合上文、去掉重复的字、翻译配置（切换配置或点保存后）和 Jev 在线模型服务、key 改了从下一句开始生效；智能断句和检查译文从下次开始字幕时生效；显示方式马上生效。"), LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = (12 * dpx).toInt() })
 
-        // -- the LLM API the captions are translated with
-        var box = group(root, "LLM API")
-        renderByok(box, running)
+        // -- the translation setup: a saved LLM API profile or a free traditional channel
+        var box = group(root, "翻译配置")
+        renderTranslation(box, running)
 
         box = group(root, "内容")
         box.addView(label("内容类型"))
@@ -1027,20 +1038,41 @@ class MainActivity : Activity() {
 
     /** The running BYOK test, so a second tap, a new render or leaving the screen does not show a stale result. */
     @Volatile private var byokTest: ByokTranslator? = null
+    /** The running 测试 of a traditional channel, and its last result (shown once). */
+    @Volatile private var mtTest: MtTraditional? = null
+    private var mtResult: String? = null
 
-    /** BYOK: the user's OpenAI-compatible service; URL, key, model id and a test that also finds the thinking switch. */
-    private fun renderByok(box: LinearLayout, running: Boolean) {
-        val testing = byokTest != null
+    /**
+     * 翻译配置: the saved LLM API profiles and 传统翻译 in one dropdown, then the fields of what is chosen. Only one
+     * of the two forms is on screen at a time, so a traditional channel never shows (or silently keeps) LLM API fields.
+     */
+    private fun renderTranslation(box: LinearLayout, running: Boolean) {
+        val testing = byokTest != null || mtTest != null
+        renderProfilePicker(box, running, testing)
+        if (prefs.mtProvider == MtProvider.BYOK) renderByok(box, running) else renderTraditional(box, running, testing)
+    }
+
+    /** The 配置 dropdown: every saved profile, then 传统翻译; a profile also gets 重命名 / 新建 / 删除. */
+    private fun renderProfilePicker(box: LinearLayout, running: Boolean, testing: Boolean) {
         val profiles = prefs.byokProfiles
-        val active = prefs.byokProfile
+        val traditional = prefs.mtProvider != MtProvider.BYOK
         box.addView(label("配置"))
-        box.addView(dropdown(profiles.map { it.name }, profiles.indexOfFirst { it.id == active.id }.coerceAtLeast(0), !testing) {
-            if (profiles[it].id != prefs.byokProfile.id) {
-                prefs.useByokProfile(profiles[it]); byokDraft = null
-                byokResult = "已切换到「${profiles[it].name}」，字幕从下一句开始用这个配置。".takeIf { running && prefs.byokReady }
-                main.post { renderTranslate() }
+        box.addView(dropdown(profiles.map { it.name } + TRADITIONAL_ENTRY,
+            if (traditional) profiles.size else profiles.indexOfFirst { it.id == prefs.byokProfile.id }.coerceAtLeast(0), !testing) { i ->
+            if (i == profiles.size) {
+                // 传统翻译: restore the channel picked last; only one of the two forms is rendered (no mixed screen)
+                if (!traditional) { prefs.mtProvider = prefs.mtTraditional; byokResult = null; main.post { renderTranslate() } }
+            } else {
+                val p = profiles[i]
+                if (traditional || p.id != prefs.byokProfile.id) {
+                    prefs.useByokProfile(p); byokDraft = null; mtResult = null
+                    byokResult = "已切换到「${p.name}」，字幕从下一句开始用这个配置。".takeIf { running && prefs.byokReady }
+                    main.post { renderTranslate() }
+                }
             }
         }.apply { contentDescription = "配置" })
+        if (traditional) return
+        val active = prefs.byokProfile
         box.addView(LinearLayout(this).apply {
             gravity = Gravity.END
             addView(pillButton("重命名") { askProfileName(active, active.name, rename = true) }.apply { isEnabled = !testing })
@@ -1059,6 +1091,78 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = (8 * dpx).toInt() })
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = (6 * dpx).toInt() })
+    }
+
+    /** The free traditional channels: which one, what it does, the languages the home page chose, and a 测试. */
+    private fun renderTraditional(box: LinearLayout, running: Boolean, testing: Boolean) {
+        val current = prefs.mtProvider
+        box.addView(label("传统翻译"))
+        box.addView(dropdown(MtProvider.TRADITIONAL.map { it.label },
+            MtProvider.TRADITIONAL.indexOf(current).coerceAtLeast(0), !testing) { i ->
+            val p = MtProvider.TRADITIONAL[i]
+            if (p != prefs.mtProvider) {
+                prefs.mtTraditional = p; prefs.mtProvider = p
+                mtResult = "已切换到「${p.label}」，字幕从下一句开始用这个渠道。".takeIf { running }
+                main.post { renderTranslate() }
+            }
+        }.apply { contentDescription = "传统翻译" })
+        box.addView(hint(traditionalHint(current)))
+        val src = prefs.sourceLang?.zh ?: "自动"
+        val target = prefs.targetLang
+        box.addView(hint("跟着首页的语言选择走：视频里说的是「$src」，字幕翻成「${target.zh}」。传统翻译只翻这一句，不参考上文、场景说明和术语表。"))
+        if (target.lang == null) box.addView(note("⚠ 现在字幕语言是自填的「${target.zh}」，传统翻译只支持预设语言。请到首页把「字幕翻译成」改成预设语言，或换回上面的 LLM 配置。"))
+        box.addView(note("这些是免费的非官方接口，可能随时限流或失效。只发送识别出的文字，不发送声音。"))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+        row.addView(MaterialButton(this).apply {
+            text = if (mtTest != null) "测试中…" else "测试"; textSize = 16f
+            isEnabled = !running && !testing
+            setOnClickListener { testTraditional() }
+        })
+        box.addView(row)
+        val last = mtResult.also { mtResult = null }
+        if (last != null) box.addView(hint(last))
+        else if (target.lang == null) box.addView(hint("测试会用中文发一句固定的话，只验证渠道通不通。"))
+        else box.addView(hint("点「测试」发一句固定的话，看看这个渠道现在通不通、要多久。"))
+    }
+
+    private fun traditionalHint(p: MtProvider) = when (p) {
+        MtProvider.MICROSOFT_ANDROID -> "微软翻译的 Android App 接口：免费、不用填 key，通常 0.1–0.4 秒返回；和 Edge 是同一个引擎，互为备份。"
+        MtProvider.EDGE -> "Edge 浏览器的翻译接口：免费、不用填 key，通常 0.5 秒左右返回；微软接口不可用时还有它。"
+        MtProvider.VOLCANO -> "火山翻译的浏览器扩展接口：免费、不用填 key，国内线路，通常 0.2 秒左右返回。"
+        MtProvider.YOUDAO_DICT -> "有道桌面词典的翻译接口：免费、不用填 key，通常 0.1 秒左右返回。"
+        MtProvider.ROUTER -> "按 微软 → Edge → 火山 → 有道 的顺序自动尝试：一句失败就换下一个，总共最多等 3 秒；全部失败时这句显示「翻译失败」。"
+        MtProvider.BYOK -> ""
+    }
+
+    /** Send one fixed sentence through the chosen channel, show the round trip and the translation. */
+    private fun testTraditional() {
+        val p = prefs.mtProvider
+        if (!p.traditional || mtTest != null) return
+        // a typed target has no code for these services: the test shows the channel, not that language
+        val target = prefs.targetLang.takeIf { it.lang != null } ?: Target.ZH
+        val t = MtTraditional(p, deadlineMs = 4_000)
+        mtTest = t
+        renderTranslate()
+        Thread {
+            val t0 = monoMs()
+            val r = t.translate(MtRequest(TRADITIONAL_TEST_TEXT, "", null, target))
+            val ms = monoMs() - t0
+            main.post {
+                if (mtTest !== t || isDestroyed) return@post // cancelled or the screen is gone
+                mtTest = null
+                mtResult = when {
+                    r == null -> "✗ 没有回应（${ms} ms）"
+                    r.usable -> "✓ ${ms} ms · ${r.text.take(80)}"
+                    else -> "✗ ${r.error ?: "失败"}（${ms} ms）"
+                }
+                renderTranslate()
+            }
+        }.start()
+    }
+
+    /** BYOK: the user's OpenAI-compatible service; URL, key, model id and a test that also finds the thinking switch. */
+    private fun renderByok(box: LinearLayout, running: Boolean) {
+        val testing = byokTest != null
         box.addView(hint("填一个 OpenAI 兼容接口的 LLM 服务来翻译字幕，只发送识别出的文字，不发送声音。\n模型要求：必须能关闭思考（深度思考 / reasoning），否则每句都要等很久；尽量选回复速度快的模型，字幕才跟得上。"))
         fun field(title: String, value: String, hintText: String, password: Boolean = false): android.widget.EditText {
             box.addView(label(title))
@@ -1868,7 +1972,7 @@ class MainActivity : Activity() {
 
     private fun start() {
         startRefused = false
-        if (!prefs.byokReady) return // render() says what is missing
+        if (!prefs.mtReady) return // render() says what is missing
         // a connectivity test still running would probe the same service again alongside the session's own probe
         byokTest?.let { it.cancel(); byokTest = null; renderTranslate() }
         if (!hasAudio()) {
@@ -1927,6 +2031,10 @@ class MainActivity : Activity() {
         val STYLE_KEYS = setOf("textSp", "bgAlpha", "widthFrac", "heightFrac", "showJa", "showStats", "keepSentences", "keepChars", "palette")
         const val REQ_PERM_ONLY = 3  // "去开启" in the permission list: grant only, never start
         const val LOGS_BEFORE_SCROLL = 5
+        /** The last item of the 配置 dropdown; picking it switches the form to the traditional channels. */
+        const val TRADITIONAL_ENTRY = "传统翻译"
+        /** The fixed sentence a traditional channel's 测试 sends (auto-detected, any target). */
+        const val TRADITIONAL_TEST_TEXT = "こんにちは、駅はどこですか。"
         /** where the project lives (set by the author; the repository may not be public yet) */
         const val REPO_URL = "https://github.com/yuwanyuan/simul-subtitle-multi"
         /** Settings categories: the list shown for each, and its tab label. */

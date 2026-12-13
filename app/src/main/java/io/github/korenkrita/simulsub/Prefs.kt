@@ -6,7 +6,10 @@ import android.content.Context
 class Prefs(ctx: Context) : SessionPrefs {
     private val sp = ctx.getSharedPreferences("jpsub", Context.MODE_PRIVATE)
     // every LLM API request (the session, 测试连接, 生成术语) is made after some Prefs exists
-    init { ByokTranslator.defaultUserAgent = "SimulSub/${BuildConfig.VERSION_NAME}" }
+    init {
+        ByokTranslator.defaultUserAgent = "SimulSub/${BuildConfig.VERSION_NAME}"
+        ensureBilibiliPreset()
+    }
 
     /** Chinese caption size in sp */
     var textSp: Float
@@ -149,6 +152,15 @@ class Prefs(ctx: Context) : SessionPrefs {
      */
     val byokProfiles: List<LlmProfile> get() = LlmProfile.all(sp.getString("byokProfiles", null))
     val byokProfile: LlmProfile get() = LlmProfile.active(byokProfiles, sp.getString("byokActive", null))
+    /** The translator in use: the saved LLM API profile ([MtProvider.BYOK]) or a free traditional channel. */
+    override var mtProvider: MtProvider
+        get() = MtProvider.entries.firstOrNull { it.name == sp.getString("mtProvider", null) } ?: MtProvider.BYOK
+        set(v) = sp.edit().putString("mtProvider", v.name).apply()
+    /** The traditional channel the 传统翻译 entry restores when picked again; 路由 until one is picked. */
+    var mtTraditional: MtProvider
+        get() = MtProvider.entries.firstOrNull { it.traditional && it.name == sp.getString("mtTraditional", null) }
+            ?: MtProvider.ROUTER
+        set(v) = sp.edit().putString("mtTraditional", v.name).apply()
     private val sfx: String get() = byokProfile.suffix
     val byokUrl: String get() = sp.getString("byokUrl$sfx", "") ?: ""
     val byokModel: String get() = sp.getString("byokModel$sfx", "") ?: ""
@@ -172,6 +184,7 @@ class Prefs(ctx: Context) : SessionPrefs {
     /** use [p] from now on (a running session: from the next sentence, when [p] is filled in) */
     fun useByokProfile(p: LlmProfile) = sp.edit().apply {
         putString("byokActive", p.id)
+        putString("mtProvider", MtProvider.BYOK.name)
         if (ready(p.suffix)) putLong("byokSaved", System.nanoTime())
     }.apply()
     /** a new, empty profile named [name] (checked by [LlmProfile.name]), put in use */
@@ -221,6 +234,32 @@ class Prefs(ctx: Context) : SessionPrefs {
     /** URL and model are there and valid: BYOK can start (the key may be left empty, for a free service). */
     val byokReady: Boolean get() = ByokTranslator.chatUrl(byokUrl).second != null && byokModel.isNotEmpty()
 
+    /**
+     * The selected channel can start: a filled BYOK profile, or a traditional channel once the captions are in a
+     * preset language (the free services have no names for a typed "custom:…" target).
+     */
+    val mtReady: Boolean get() = if (mtProvider == MtProvider.BYOK) byokReady else targetLang.lang != null
+
+    /**
+     * The B站（免费）preset: a normal [LlmProfile] with the free Index endpoint pre-filled, created once (an upgrade
+     * from before it existed creates it too). A user who deletes it keeps it deleted: the flag stays set.
+     */
+    private fun ensureBilibiliPreset() {
+        if (sp.getBoolean("biliPresetAdded", false)) return
+        val list = byokProfiles
+        if (list.any { it.name == BILI_NAME }) { sp.edit().putBoolean("biliPresetAdded", true).apply(); return }
+        val p = LlmProfile(LlmProfile.newId(list), BILI_NAME)
+        val active = LlmProfile.active(list, sp.getString("byokActive", null))
+        sp.edit().apply {
+            putString("byokProfiles", LlmProfile.store(list + p))
+            putString("byokUrl${p.suffix}", BILI_URL)
+            putString("byokModel${p.suffix}", BILI_MODEL)
+            putString("byokUserAgent${p.suffix}", BILI_UA)
+            // a fresh install (or an upgrade with nothing filled in) starts on it: the free channel works without a key
+            if (!ready(active.suffix)) putString("byokActive", p.id)
+            putBoolean("biliPresetAdded", true)
+        }.apply()
+    }
 
     fun listen(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener) = sp.registerOnSharedPreferenceChangeListener(l)
     fun unlisten(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener) = sp.unregisterOnSharedPreferenceChangeListener(l)
@@ -229,6 +268,11 @@ class Prefs(ctx: Context) : SessionPrefs {
         const val DEFAULT_WIDTH = 0.90f
         /** Width slider / resize range as a fraction of the screen width. */
         const val MIN_WIDTH = 0.40f
+        /** The one preset profile: B站's free Index endpoint (no key; its UA is required by its firewall). */
+        private const val BILI_NAME = "B站（免费）"
+        private const val BILI_URL = "https://index-translate.bilibili.com/v1"
+        private const val BILI_MODEL = "Index-Translate-35B-A3B"
+        private const val BILI_UA = "Index-Translate-Client/1.0"
     }
 }
 
