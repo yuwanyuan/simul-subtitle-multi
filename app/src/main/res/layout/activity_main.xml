@@ -233,7 +233,7 @@
                 style="@style/RowSub"
                 android:layout_marginTop="16dp"
                 android:paddingHorizontal="8dp"
-                android:text="声音只在手机上识别，不会上传；翻译时只把识别出的文字发给你选的翻译渠道。" />
+                android:text="本地语音识别" />
         </LinearLayout>
 
         <!-- ===== settings page: magpie's preferences — a category switch at the top, one list per category ===== -->
@@ -414,13 +414,6 @@
                             android:id="@+id/switchTranslateOff"
                             style="@style/RowSwitch"
                             android:text="关闭翻译" />
-
-                        <TextView
-                            style="@style/RowSub"
-                            android:paddingStart="14dp"
-                            android:paddingEnd="14dp"
-                            android:paddingBottom="10dp"
-                            android:text="只显示识别出的字幕，不调用翻译；原文改用译文的字号显示，「同时显示原文」这时不起作用。" />
 
                         <View style="@style/RowDivider" />
 
@@ -757,7 +750,7 @@
                     android:background="@drawable/tips_bg"
                     android:lineSpacingExtra="4dp"
                     android:padding="14dp"
-                    android:text="0. 第一次用：在「设置 → 翻译 → 翻译配置」里选一套可用的翻译——自带一套「B站（免费）」，选中就能用；也可以填自己的 LLM 服务（OpenAI 兼容接口的地址、模型 ID 和 API Key），或选免费的传统翻译（微软 / Edge / 火山 / 有道 / 路由）。选好后点「测试」，确认能用、够快。\n1. 点首页的「开始字幕」，在弹出的窗口里选你要看的 App（也可以选整个屏幕）。\n2. 字幕会浮在屏幕上：按住拖动可以换位置；点一下字幕，四个角会出现小箭头，拖它可以改大小。\n3. 点一下字幕会出现工具栏：调字号、调背景、切换显示方式、开关原文和用时、锁定，或者停止。锁定后位置和大小都固定，点字幕不再出工具栏，只在右下角出一个开锁按钮，点它就解锁。\n4. 有些 App（比如有版权保护的视频）不允许其他 App 听它的声音，这时不会出字幕。同时有别的 App 在放声音时，它的声音也可能出现在字幕里。\n5. 在通知中心中添加了「同传字幕」磁贴，快速启动当前配置。"
+                    android:text="0. 第一次用：在「设置 → 翻译 → 翻译配置」里选一套可用的翻译——自带一套「B站（免费）」，选中就能用；也可以填自己的 LLM 服务（OpenAI 兼容接口的地址、模型 ID 和 API Key），或选免费的传统翻译（微软 / Edge / 火山 / 有道 / 路由）。选好后点「测试」；模型尽量用无思考模式、首字速度快的，字幕才跟得上。\n1. 点首页的「开始字幕」，在弹出的窗口里选你要看的 App（也可以选整个屏幕）。\n2. 字幕会浮在屏幕上：按住拖动可以换位置；点一下字幕，四个角会出现小箭头，拖它可以改大小。\n3. 点一下字幕会出现工具栏：调字号、调背景、切换显示方式、开关原文和用时、锁定，或者停止。锁定后位置和大小都固定，点字幕不再出工具栏，只在右下角出一个开锁按钮，点它就解锁。\n4. 有些 App（比如有版权保护的视频）不允许其他 App 听它的声音，这时不会出字幕。同时有别的 App 在放声音时，它的声音也可能出现在字幕里。\n5. 在通知中心中添加了「同传字幕」磁贴，快速启动当前配置。"
                     android:textColor="@color/text2"
                     android:textSize="14sp" />
 

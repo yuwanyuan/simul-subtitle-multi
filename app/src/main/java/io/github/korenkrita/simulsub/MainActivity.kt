@@ -226,7 +226,8 @@ class MainActivity : Activity() {
         val box = findViewById<LinearLayout>(R.id.langBox)
         box.removeAllViews()
         val running = CaptionService.running
-        val sources = Lang.SOURCES
+        // 自动 first: it is the one no-language choice, and it should not be buried at the end of a long list
+        val sources = listOf<Lang?>(null) + Lang.SOURCES.filterNotNull()
         fun weighted(v: View) = v.apply { layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
         // a running session takes a new language from the next sentence
         box.addView(weighted(dropdown(sources.map { it?.zh ?: "自动" }, sources.indexOf(prefs.sourceLang).coerceAtLeast(0), true, wrap = true) {
@@ -1117,12 +1118,7 @@ class MainActivity : Activity() {
                 main.post { renderTranslate() }
             }
         }.apply { contentDescription = "传统翻译" })
-        box.addView(hint(traditionalHint(current)))
-        val src = prefs.sourceLang?.zh ?: "自动"
         val target = prefs.targetLang
-        box.addView(hint("跟着首页的语言选择走：视频里说的是「$src」，字幕翻成「${target.zh}」。传统翻译只翻这一句，不参考上文、场景说明和术语表。"))
-        if (target.lang == null) box.addView(note("⚠ 现在字幕语言是自填的「${target.zh}」，传统翻译只支持预设语言。请到首页把「字幕翻译成」改成预设语言，或换回上面的 LLM 配置。"))
-        box.addView(note("这些是免费的非官方接口，可能随时限流或失效。只发送识别出的文字，不发送声音。"))
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
         row.addView(MaterialButton(this).apply {
             text = if (mtTest != null) "测试中…" else "测试"; textSize = 16f
@@ -1134,15 +1130,6 @@ class MainActivity : Activity() {
         if (last != null) box.addView(hint(last))
         else if (target.lang == null) box.addView(hint("测试会用中文发一句固定的话，只验证渠道通不通。"))
         else box.addView(hint("点「测试」发一句固定的话，看看这个渠道现在通不通、要多久。"))
-    }
-
-    private fun traditionalHint(p: MtProvider) = when (p) {
-        MtProvider.MICROSOFT_ANDROID -> "微软翻译的 Android App 接口：免费、不用填 key，通常 0.1–0.4 秒返回；和 Edge 是同一个引擎，互为备份。"
-        MtProvider.EDGE -> "Edge 浏览器的翻译接口：免费、不用填 key，通常 0.5 秒左右返回；微软接口不可用时还有它。"
-        MtProvider.VOLCANO -> "火山翻译的浏览器扩展接口：免费、不用填 key，国内线路，通常 0.2 秒左右返回。"
-        MtProvider.YOUDAO_DICT -> "有道桌面词典的翻译接口：免费、不用填 key，通常 0.1 秒左右返回。"
-        MtProvider.ROUTER -> "按 微软 → Edge → 火山 → 有道 的顺序自动尝试：一句失败就换下一个，总共最多等 3 秒；全部失败时这句显示「翻译失败」。"
-        MtProvider.BYOK -> ""
     }
 
     /** Send one fixed sentence through the chosen channel, show the round trip and the translation. */
@@ -1174,7 +1161,7 @@ class MainActivity : Activity() {
     /** BYOK: the user's OpenAI-compatible service; URL, key, model id and a test that also finds the thinking switch. */
     private fun renderByok(box: LinearLayout, running: Boolean) {
         val testing = byokTest != null
-        box.addView(hint("填一个 OpenAI 兼容接口的 LLM 服务来翻译字幕，只发送识别出的文字，不发送声音。\n模型要求：必须能关闭思考（深度思考 / reasoning），否则每句都要等很久；尽量选回复速度快的模型，字幕才跟得上。"))
+        box.addView(hint("填一个 OpenAI 兼容接口的 LLM 服务来翻译字幕，只发送识别出的文字，不发送声音。\n模型要求：尽量使用无思考模式、首字速度快的模型；带深度思考（reasoning）的模型每句都要等很久，字幕会跟不上。"))
         fun field(title: String, value: String, hintText: String, password: Boolean = false): android.widget.EditText {
             box.addView(label(title))
             return android.widget.EditText(this).apply {
