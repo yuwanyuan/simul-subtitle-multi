@@ -429,14 +429,16 @@ class Calls(private val deadlineMs: Long, dns: Dns = Dns.SYSTEM, /** tests: bypa
              /** a 429's headers arrived (its Retry-After, as sent): called at once, before its body is read */
              on429: (String?) -> Unit = {},
              /** asked right before the request goes out (after any wait in OkHttp's queue): false = not sent, "paused" */
-             admit: () -> Boolean = { true }): HttpResult {
+             admit: () -> Boolean = { true },
+             /** the body's type; the traditional channels post form fields (有道) instead of JSON */
+             mediaType: okhttp3.MediaType = JSON): HttpResult {
         val t0 = monoMs()
         if (cancelled) return HttpResult(0, null, 0, "cancelled")
         // one-shot: OkHttp may try the next route (a proxy, then a direct connection) when connecting or the TLS
         // handshake fails, but never sends the same request twice once it started writing it (billed twice)
         val bytes = json.toByteArray()
         val body = object : okhttp3.RequestBody() {
-            override fun contentType() = JSON
+            override fun contentType() = mediaType
             override fun contentLength() = bytes.size.toLong()
             override fun isOneShot() = true
             override fun writeTo(sink: okio.BufferedSink) { sink.write(bytes) }

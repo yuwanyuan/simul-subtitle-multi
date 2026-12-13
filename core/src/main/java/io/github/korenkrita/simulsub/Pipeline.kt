@@ -119,6 +119,11 @@ class Recognition(val text: String, val pieces: List<Piece>?) {
 interface Mt {
     /** One generation for a complete prompt; null when cancelled (only used on stop) or when nothing ran. */
     fun translate(prompt: String): MtResult?
+    /**
+     * The structured entry: the sentence, the BYOK prompt built for it, the languages and the scene. A traditional
+     * channel reads [MtRequest.text] alone; the default keeps every existing translator on its prompt.
+     */
+    fun translate(request: MtRequest): MtResult? = translate(request.prompt)
     fun cancel()
 }
 
@@ -606,7 +611,7 @@ class Pipeline(
         // The pipeline (and so this cache) lives for one session, with one translator.
         val hit = lastMt?.takeIf { it.seg == job.segmentId && it.prompt == prompt && it.setup == setup.version }
         val t0 = clock()
-        val r = hit?.result ?: setup.mt.translate(prompt)
+        val r = hit?.result ?: setup.mt.translate(MtRequest(ja, prompt, setup.source, setup.target, setup.scene))
         log(mapOf("ev" to "mt", "seg" to job.segmentId, "rev" to job.revision, "final" to job.isFinal, "attempt" to attempt,
             "prompt" to prompt, "request" to r?.request, "raw" to r?.raw, "stop" to r?.stop?.toString(),
             "http" to r?.http, "response" to r?.response, "error" to r?.error, "prompt_tokens" to r?.promptTokens,
