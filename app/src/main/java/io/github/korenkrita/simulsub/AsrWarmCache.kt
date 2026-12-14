@@ -109,12 +109,17 @@ internal object AsrWarmCache {
     private fun keepLocked(key: String, models: SpeechModels) {
         entry?.let { free(it.models) }
         idle?.cancel(false)
-        entry = Entry(key, models)
+        val e = Entry(key, models)
+        entry = e
         idle = timer.schedule({
             synchronized(this) {
-                entry?.let { free(it.models) }
-                entry = null
-                idle = null
+                // only this entry's own timer may free it: a task already queued behind another one must not
+                // release the newer models that replaced it (cancel does not stop a task already running)
+                if (entry === e) {
+                    free(e.models)
+                    entry = null
+                    idle = null
+                }
             }
         }, IDLE_RELEASE_MS, TimeUnit.MILLISECONDS)
     }

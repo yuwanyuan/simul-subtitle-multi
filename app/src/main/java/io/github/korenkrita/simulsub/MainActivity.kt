@@ -2029,6 +2029,8 @@ class MainActivity : Activity() {
 
     private fun start() {
         startRefused = false
+        // this attempt supersedes an earlier one that stopped at the overlay permission
+        pendingStart = false
         // a consent dialog already up (a second tap on the button, or the tile while the dialog shows): not another one
         if (startInFlight) return
         if (!prefs.mtReady) return // render() says what is missing

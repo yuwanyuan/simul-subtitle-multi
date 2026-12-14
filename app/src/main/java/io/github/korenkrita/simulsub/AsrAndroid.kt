@@ -89,7 +89,8 @@ internal fun asrEngineKey(): String? {
                 val f = File(dir, name)
                 parts += "$name=${f.length()}@${f.lastModified()}"
             }
-            return "custom:" + parts.joinToString(",")
+            // the kind is part of the identity: switching 识别方式 picks a different engine for the same files
+            return "custom:${c.kind}:" + parts.joinToString(",")
         }
         // a broken import falls back to the first ready model, like [AsrModels.createAsr]
     }

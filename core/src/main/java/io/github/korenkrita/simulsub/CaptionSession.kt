@@ -625,10 +625,11 @@ class CaptionSession(private val host: SessionHost) {
         val showJa = prefs.showJa
         val translationOff = prefs.translationOff
         // 关闭翻译: the recognised text is the only line, in the translation's place (its larger size and colour).
-        // Read per caption, not from the current switch: a line made with translation off stays source-only when it is
-        // turned back on, instead of showing the recognised text again as its own translation.
+        // A line made while it was off carries sourceOnly and stays source-only when translation comes back, instead
+        // of showing the recognised text again as its own translation; while it is on, older translated lines are
+        // shown source-only too, so the switch hides them at once (their translation is kept, not thrown away).
         val lines = shown.map {
-            if (it.sourceOnly) CaptionLine(it.ja?.takeIf { ja -> ja.isNotEmpty() } ?: it.zh, null, it.isFinal, it.segmentId)
+            if (translationOff || it.sourceOnly) CaptionLine(it.ja?.takeIf { ja -> ja.isNotEmpty() } ?: it.zh, null, it.isFinal, it.segmentId)
             else CaptionLine(it.zh, if (showJa) it.ja else null, it.isFinal, it.segmentId)
         }
         // status messages (loading, errors, overload) always show; timings only when enabled in settings
@@ -693,11 +694,12 @@ class CaptionSession(private val host: SessionHost) {
                 onSetupChange?.invoke()
             }
             "showJa", "showStats", "finalOnly" -> refresh()
-            // re-render the lines already on the board as source-only text, then rebuild for the next sentence
+            // 关闭翻译: the lines already shown keep what they have, the next ones are source-only (the setup rebuild)
             "translationOff" -> {
-                // like a newer BYOK save: a probe of the old profile is pointless (and billed) once translation is off
-                refresh(); synchronized(cancelLock) { probing?.cancel() }
-                order?.changed(); onSetupChange?.invoke()
+                // like a newer BYOK save: a probe of the old profile is pointless (and billed) once translation is
+                // off, and its cancellation must not be recorded as "the service is unavailable"
+                refresh(); synchronized(cancelLock) { order?.byokSaved(); probing?.cancel() }
+                onSetupChange?.invoke()
             }
             "keepSentences", "keepChars" -> main.post { if (board.setLimits(prefs.keepSentences, prefs.keepChars)) refresh() }
             // translation settings: the session rebuilds its setup off the UI thread, from the next sentence on

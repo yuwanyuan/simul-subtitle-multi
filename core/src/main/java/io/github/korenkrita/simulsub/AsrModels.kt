@@ -387,9 +387,14 @@ object AsrModels {
         if (ready(def)) return
         val dir = dir(def.id); dir.mkdirs()
         val missing = def.files.filter { !existing(def, it) }
-        val need = missing.sumOf { it.bytes }
+        // what a resume still has to fetch: the bytes after the .part an interrupted run left (0 without one or when
+        // the part is full or longer than the file — those are fetched, and checked, from scratch)
+        val remaining = missing.map { f ->
+            (f.bytes - File(dir, f.local + ".part").length()).coerceAtLeast(0L)
+        }
+        val need = remaining.sum()
         val free = root.usableSpace
-        val want = spaceNeeded(missing.map { it.bytes })
+        val want = spaceNeeded(remaining)
         if (want > free) {
             lastError = "空间不够：还需要 ${mb(want - free)}，模型本身要 ${mb(need)}。删掉一些东西或换个模型再试。"
             post(after)
@@ -528,6 +533,16 @@ object AsrModels {
                         url = URI(url).resolve(loc).toString(); return@repeat
                     }
                     200, 206 -> {
+                        if (code == 206) {
+                            // trust the range only when the server confirms where it starts; a 206 from zero (or one
+                            // that answers a different range) would be appended to a prefix it does not continue
+                            val start = c.getHeaderField("Content-Range")?.substringAfter("bytes ", "")
+                                ?.substringBefore('-')?.trim()?.toLongOrNull()
+                            if (start != null && start != offset) {
+                                dst.delete()
+                                throw IOException("服务器返回的范围不对（$start / $offset）")
+                            }
+                        }
                         val from = writeFrom(code, offset)
                         md?.reset()
                         // the resumed prefix arrived through an earlier run: feed it before the new bytes
@@ -647,8 +662,20 @@ object AsrModels {
                 } catch (e: Throwable) {
                     throw ImportSmoke(e)
                 }
-                if (dir.exists() && !dir.deleteRecursively()) throw IOException("删不掉原来的自定义模型")
-                if (!staged.renameTo(dir)) throw IOException("保存文件失败")
+                // swap the live directory for the staged copy: the previous one moves aside first, so a failed
+                // rename puts it back instead of leaving the user with none
+                val backup = File(root, ".$CUSTOM-old")
+                runCatching { backup.deleteRecursively() }
+                var moved = false
+                if (dir.exists()) {
+                    if (!dir.renameTo(backup)) throw IOException("删不掉原来的自定义模型")
+                    moved = true
+                }
+                if (!staged.renameTo(dir)) {
+                    if (moved) runCatching { backup.renameTo(dir) }
+                    throw IOException("保存文件失败")
+                }
+                runCatching { backup.deleteRecursively() }
                 saveCustom(meta)
                 select(CUSTOM)
             } catch (e: ImportSmoke) {
