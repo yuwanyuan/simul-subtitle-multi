@@ -1,6 +1,7 @@
 package io.github.korenkrita.simulsub
 
 import android.content.Context
+import android.content.res.AssetManager
 import android.net.Uri
 import android.util.Log
 import java.io.File
@@ -55,3 +56,47 @@ fun asrSources(ctx: Context, picked: List<Pair<Uri, String>>): List<AsrModels.So
             ctx.contentResolver.openInputStream(uri) ?: throw IOException("打不开所选的文件 $name（可能移动了位置）")
         }
     }
+
+/**
+ * Builds the VAD + ASR a session runs on: the same pair [CaptionService.loadModels] returns, shared with the start
+ * tap's preload so both build exactly the same thing ([AsrWarmCache.ensurePreload]). The models are the selected
+ * one, or the first downloaded ([AsrModels.createAsr]'s own pick); its message goes to the overlay when none is there.
+ */
+internal fun loadSpeechModels(assets: AssetManager, asrThreads: Int): SpeechModels {
+    val vad = SileroProb(assets)
+    val asr = runCatching { AsrModels.createAsr(asrThreads) }.getOrElse { vad.release(); throw it }
+    return object : SpeechModels {
+        override val asr: Asr = asr
+        override fun vadProb(frame: FloatArray) = vad.prob(frame)
+        override fun release() { asr.release(); vad.release() }
+    }
+}
+
+/**
+ * Identity of the engine [loadSpeechModels] would build right now — the pick [AsrModels.createAsr] makes, with each
+ * file's size and mtime. [AsrWarmCache] hands models out only while this is unchanged, so a selection change, a
+ * re-download, an import or a deletion makes the kept models stale and they are freed. null = no usable model (the
+ * session start then reports the error itself).
+ */
+internal fun asrEngineKey(): String? {
+    if (AsrModels.selected() == AsrModels.CUSTOM) {
+        val c = AsrModels.custom()
+        if (c != null && AsrModels.customReady()) {
+            val dir = AsrModels.dir(AsrModels.CUSTOM)
+            val parts = ArrayList<String>(AsrModels.ROLES.size)
+            for (role in AsrModels.ROLES) {
+                val name = c.files[role] ?: return null
+                val f = File(dir, name)
+                parts += "$name=${f.length()}@${f.lastModified()}"
+            }
+            return "custom:" + parts.joinToString(",")
+        }
+        // a broken import falls back to the first ready model, like [AsrModels.createAsr]
+    }
+    val def = AsrModels.def(AsrModels.selected())?.takeIf { AsrModels.ready(it) } ?: AsrModels.firstReady() ?: return null
+    val dir = AsrModels.dir(def.id)
+    return def.id + ":" + def.files.joinToString(",") { f ->
+        val file = File(dir, f.local)
+        "${f.local}=${file.length()}@${file.lastModified()}"
+    }
+}

@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -97,14 +98,26 @@ class CaptionService : Service(), SessionHost {
     override val endHint = "点字幕再点 ✕ 结束"
 
     override fun loadModels(asrThreads: Int): SpeechModels {
-        val vad = SileroProb(assets)
         // the model chosen in 设置 › 字幕 › 语音识别模型: the built-in one from the assets, or a downloaded /
-        // imported one from files ([AsrModels] throws with a message for the overlay when its files are gone)
-        val asr = runCatching { AsrModels.createAsr(asrThreads) }.getOrElse { vad.release(); throw it }
-        return object : SpeechModels {
-            override val asr: Asr = asr
-            override fun vadProb(frame: FloatArray) = vad.prob(frame)
-            override fun release() { asr.release(); vad.release() }
+        // imported one from files ([AsrModels] throws with a message for the overlay when its files are gone).
+        // The same engine is reused when it was loaded less than a minute ago ([AsrWarmCache]), or preloaded while
+        // the share dialog was up; its key is the model files themselves, so a change never reuses a stale one.
+        val key = asrEngineKey()
+        if (key != null) {
+            AsrWarmCache.take(key)?.let { return WarmSpeechModels(it, key) }
+            AsrWarmCache.awaitPreload(key)?.let { return WarmSpeechModels(it, key) }
+            return WarmSpeechModels(loadSpeechModels(assets, asrThreads), key)
+        }
+        return loadSpeechModels(assets, asrThreads)
+    }
+
+    /** Low memory: the warm models are the biggest thing this app holds, so they go before the system kills us. */
+    @Suppress("DEPRECATION") // the RUNNING_* levels are deprecated on newer APIs but still delivered there
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // only real memory pressure: TRIM_MEMORY_UI_HIDDEN (20) is just "the UI went away", not a reason to drop them
+        if (level in ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE..ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            AsrWarmCache.clear()
         }
     }
 

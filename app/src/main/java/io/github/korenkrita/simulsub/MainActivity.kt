@@ -512,6 +512,9 @@ class MainActivity : Activity() {
         updateModelSummary()
         if (inModel && inSettings) renderModels()
         render()
+        // a start that had to ask for the overlay permission goes on now that it was granted (the tile's request is
+        // consumed once, so nothing would start it again)
+        if (pendingStart && !startInFlight && hasAudio() && Settings.canDrawOverlays(this)) { pendingStart = false; start() }
         consumeTileStart()
         main.post(ticker)
         updater.resume()
@@ -545,8 +548,16 @@ class MainActivity : Activity() {
             if (now != listedLogs) renderLogs()
             val ts = Transcript.list(getExternalFilesDir(null)!!)
             if (ts.map { it.name } to ts.firstOrNull { Transcript.isWriting(it) } != listedTranscripts) renderTranscripts()
-            // a settled download / import that happened with the model page closed, and the progress of one open
-            if (inModel && inSettings && (modelsDirty || AsrModels.downloading != null || AsrModels.importing || AsrCatalog.fetching)) { modelsDirty = false; renderModels() }
+            // a settled download / import that happened with the model page closed, and the progress of one open.
+            // A running download repaints at most once a second: every tick rebuilt the page and reset its scroll.
+            if (inModel && inSettings && (modelsDirty || AsrModels.downloading != null || AsrModels.importing || AsrCatalog.fetching)) {
+                val now = System.nanoTime()
+                if (modelsDirty || now - lastModelsRenderAt >= 1_000_000_000L) {
+                    modelsDirty = false
+                    lastModelsRenderAt = now
+                    renderModels()
+                }
+            }
             main.postDelayed(this, 800)
         }
     }
@@ -555,6 +566,23 @@ class MainActivity : Activity() {
 
     /** The last start was refused by the system (foreground service not allowed); kept until the next start tap. */
     private var startRefused = false
+    /** The share consent dialog is up: a second start (the button, or the tile) must not open another one. */
+    private var startInFlight = false
+    /** An overlay-permission trip asked for by a start: once granted, [onResume] finishes that start by itself. */
+    private var pendingStart = false
+    /** Cached [AsrModels.anyReady]: the home ticker asks every 800 ms and the check stats every model file. */
+    private var anyReadyAt = 0L
+    private var anyReadyValue = false
+
+    /** [AsrModels.anyReady], memoized for two seconds (and always fresh while a download or import runs). */
+    private fun anyModelReady(): Boolean {
+        val now = System.nanoTime()
+        if (now - anyReadyAt > 2_000_000_000L || AsrModels.downloading != null || AsrModels.importing) {
+            anyReadyValue = AsrModels.anyReady()
+            anyReadyAt = now
+        }
+        return anyReadyValue
+    }
 
     private fun render() {
         progress.visibility = View.GONE
@@ -577,7 +605,7 @@ class MainActivity : Activity() {
             val missingPerm = !hasAudio() || !Settings.canDrawOverlays(this)
             val hint = if (missingPerm) "点下面的按钮，按提示允许下方两项，就能开始。" else "点下面的按钮，再在弹出的窗口里选你要看的 App。"
             renderService()
-            if (!AsrModels.anyReady()) {
+            if (!anyModelReady()) {
                 // nothing in the APK any more: without one downloaded model there is nothing to hear with
                 status(R.color.warn, "先下载一个语音识别模型", "到「设置 › 字幕 › 语音识别模型」选一个下载：日英模型 77 MB，多语种 339 MB，德语 71 MB。下载完就能开始。")
                 primary.text = "去下载模型"; primary.setIconResource(R.drawable.ic_settings)
@@ -598,7 +626,14 @@ class MainActivity : Activity() {
                 primary.setIconResource(R.drawable.ic_settings)
                 primary.backgroundTintList = ColorStateList.valueOf(getColor(R.color.brand))
                 onPrimary(R.color.on_brand)
-                primary.setOnClickListener { openTranslate() }
+                // the traditional message names the language row on this very screen: a jump to 设置 › 翻译 would
+                // show the LLM fields, not the control the user has to change
+                primary.setOnClickListener {
+                    if (prefs.mtProvider != MtProvider.BYOK) {
+                        findViewById<android.widget.ScrollView>(R.id.scroll).scrollTo(0, 0)
+                        Toast.makeText(this, "请把上面的「字幕翻译成」改成中文、英语、日语等预设语言", Toast.LENGTH_LONG).show()
+                    } else openTranslate()
+                }
                 return
             }
             if (startRefused) status(R.color.err, "手机暂时不让字幕启动", "请再点一次开始。如果还是不行，请反馈出现这个提示前做了什么。")
@@ -1599,10 +1634,13 @@ class MainActivity : Activity() {
     @Volatile private var alive = true
     /** a copy / engine change settled while the model page was closed; the ticker re-renders it next open */
     private var modelsDirty = false
+    /** when the model page was last rebuilt for a download's progress (the ticker asks every 800 ms) */
+    private var lastModelsRenderAt = 0L
 
     /** what AsrModels reports on the UI thread, from downloads and imports. */
     private fun onModelsChanged() {
         if (!alive) return
+        anyReadyAt = 0L // a model may just have become (un)usable: the home card must not keep the 2 s memo
         if (inModel && inSettings) renderModels() else modelsDirty = true
         updateModelSummary()
     }
@@ -1667,6 +1705,9 @@ class MainActivity : Activity() {
 
     /** 设置 › 字幕 › 语音识别模型: the models that can be downloaded, an imported one. Models are not in the APK. */
     private fun renderModels() {
+        // a download repaints this page every second: keep the reader where they were (removeAllViews resets it)
+        val scroll = findViewById<android.widget.ScrollView>(R.id.scroll)
+        val keepY = scroll.scrollY
         val root = findViewById<LinearLayout>(R.id.modelList)
         root.removeAllViews()
         val sel = AsrModels.selected()
@@ -1714,7 +1755,7 @@ class MainActivity : Activity() {
             }
             if (ready) actions += "删除" to {
                 confirmDelete("删除「${def.label}」？", "删除后要再下载才能用（约 ${mb(def.sizeBytes)}）。") {
-                    AsrModels.delete(def.id); onModelsChanged()
+                    deleteModel(def.id)
                 }
             } else actions += "下载并使用" to { confirmDownload(def) }
             modelRow(box, texts.apply {
@@ -1756,7 +1797,7 @@ class MainActivity : Activity() {
                 },
                 "删除" to {
                     confirmDelete("删除自定义模型？", "文件和设置都会删掉；要用得重新导入。") {
-                        AsrModels.delete(AsrModels.CUSTOM); onModelsChanged()
+                        deleteModel(AsrModels.CUSTOM)
                     }
                 }))
         }
@@ -1770,6 +1811,12 @@ class MainActivity : Activity() {
         findViewById<TextView>(R.id.modelHint).text =
             "模型决定「听」的能力和会的语言。换模型从下次开始字幕时生效；正在识别时换了也不打断。" +
             "下载和导入的模型只存在这台手机上，卸载 App 会一起删掉。"
+        if (keepY > 0) scroll.post { scroll.scrollTo(0, keepY) }
+    }
+
+    /** Deletes a model off the UI thread: a downloaded model can be a few hundred MB on external storage. */
+    private fun deleteModel(id: String) {
+        Thread({ AsrModels.delete(id); main.post { onModelsChanged() } }, "asr-model-delete").start()
     }
 
     /** Anything worth a mobile-data warning waits for a yes; all the models here qualify. */
@@ -1982,7 +2029,13 @@ class MainActivity : Activity() {
 
     private fun start() {
         startRefused = false
+        // a consent dialog already up (a second tap on the button, or the tile while the dialog shows): not another one
+        if (startInFlight) return
         if (!prefs.mtReady) return // render() says what is missing
+        // the tile comes here too, without the home card's check: without a model every start would only fail later
+        if (!anyModelReady()) { render(); openModels(); return }
+        // build the models while the consent dialog is up: the session takes this build instead of starting another
+        asrEngineKey()?.let { key -> AsrWarmCache.ensurePreload(key) { loadSpeechModels(assets, CaptionSession.ASR_THREADS) } }
         // a connectivity test still running would probe the same service again alongside the session's own probe
         byokTest?.let { it.cancel(); byokTest = null; renderTranslate() }
         if (!hasAudio()) {
@@ -1992,10 +2045,13 @@ class MainActivity : Activity() {
             return
         }
         if (!Settings.canDrawOverlays(this)) {
+            // the permission result comes back through onResume, where this start goes on (a tile request has no extra)
+            pendingStart = true
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
         val mpm = getSystemService(MediaProjectionManager::class.java)
+        startInFlight = true
         startActivityForResult(mpm.createScreenCaptureIntent(), REQ_PROJECTION)
     }
 
@@ -2019,7 +2075,10 @@ class MainActivity : Activity() {
             if (items.isNotEmpty()) askImportKind(items)
             return
         }
-        if (requestCode == REQ_PROJECTION && resultCode == RESULT_OK && data != null) {
+        if (requestCode == REQ_PROJECTION) {
+            // the dialog is gone (allowed or cancelled): another start may ask again
+            startInFlight = false
+            if (resultCode != RESULT_OK || data == null) return
             // Seen on Android 15 with "a single app": the system refused the foreground service here
             // (mAllowStartForeground false). Show it instead of crashing; the exact trigger is not pinned down.
             try {
