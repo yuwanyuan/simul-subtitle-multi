@@ -2,6 +2,7 @@ package io.github.korenkrita.simulsub
 
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -288,22 +289,14 @@ object AsrModels {
      */
     fun createAsr(threads: Int): ReleasableAsr {
         val id = selected()
+        // the list is read once: a manifest refresh between a check and a second lookup can make def(id) null
+        val pick = def(id)
         val d = when {
             id == CUSTOM && customReady() -> {
                 val c = custom() ?: throw IllegalStateException("自定义模型的文件找不到了，回「设置 › 字幕 › 语音识别模型」重新导入，或选回内置模型。")
-                val dir = dir(CUSTOM)
-                fun p(role: String): String {
-                    val name = c.files[role] ?: throw IllegalStateException(
-                        "自定义模型缺「${roleName(role)}」，回「设置 › 字幕 › 语音识别模型」重新导入。")
-                    val f = File(dir, name)
-                    if (!f.isFile || f.length() == 0L) throw IllegalStateException(
-                        "自定义模型的 ${name} 文件不在了，回「设置 › 字幕 › 语音识别模型」重新导入。")
-                    return f.absolutePath
-                }
-                return engine(listOf(p("encoder"), p("decoder"), p("joiner"), p("tokens")),
-                    c.kind != KIND_OFFLINE, threads)
+                return buildCustom(c, dir(CUSTOM), threads)
             }
-            def(id)?.let { ready(it) } == true -> def(id)!!
+            pick != null && ready(pick) -> pick
             // the selection's files are gone (or point at an older build's id): run on whatever is available
             else -> firstReady() ?: throw IllegalStateException(
                 "还没有语音识别模型可用：到「设置 › 字幕 › 语音识别模型」下载一个（日英模型 77 MB，多语种 339 MB，德语 71 MB），下次开始字幕时就能用。")
@@ -314,6 +307,20 @@ object AsrModels {
         // what this session will listen with (the trouble-shooting line behind "用了哪个模型" reports)
         log("ASR 模型：${d.label}（${if (d.streaming) "流式" else "非流式"}）· 目录 $modelDir", null)
         return engine(files, d.streaming, threads)
+    }
+
+    /** builds a custom model's engine from four files in [dir]: the live directory, or an import's staged one before
+     *  the swap (the smoke build must see the new files without touching the model in use) */
+    private fun buildCustom(c: CustomModel, dir: File, threads: Int): ReleasableAsr {
+        fun p(role: String): String {
+            val name = c.files[role] ?: throw IllegalStateException(
+                "自定义模型缺「${roleName(role)}」，回「设置 › 字幕 › 语音识别模型」重新导入。")
+            val f = File(dir, name)
+            if (!f.isFile || f.length() == 0L) throw IllegalStateException(
+                "自定义模型的 ${name} 文件不在了，回「设置 › 字幕 › 语音识别模型」重新导入。")
+            return f.absolutePath
+        }
+        return engine(listOf(p("encoder"), p("decoder"), p("joiner"), p("tokens")), c.kind != KIND_OFFLINE, threads)
     }
 
     /** the platform's engine for four file paths; an unset [engineFactory] is a shell that never got that far, and
@@ -341,6 +348,10 @@ object AsrModels {
         /** bytes that arrived so far (across the finished files too) and the current file's size as reported */
         @Volatile var doneBytes = 0L
         @Volatile var fileBytes = 0L
+        /** the files before [fileIdx] are complete: [doneBytes] is this plus the current file's own progress */
+        @Volatile internal var baseBytes = 0L
+        /** the connection in use, so [cancelDownload] can disconnect a read that would otherwise wait out its timeout */
+        @Volatile internal var conn: HttpURLConnection? = null
         val totalBytes: Long get() = def.sizeBytes
         /** failure text; null while it runs, and (with [stopped]) after the user cancels */
         @Volatile var error: String? = null
@@ -356,8 +367,9 @@ object AsrModels {
 
     /**
      * Starts downloading [def] (no-op while another download runs or the model is already there). Checks the free
-     * space first. When it succeeds the model is put in use ([select]) — the row says 「下载并使用」, this is the
-     * flow the page promises. [after] runs on the UI thread when the download settled either way, for a re-render.
+     * space first. On success the model is put in use ([select]) unless the user picked another one while it ran —
+     * the row says 「下载并使用」, so that is the flow the page promises. [after] runs on the UI thread when the
+     * download settled either way, for a re-render.
      */
     fun startDownload(def: AsrModelDef, after: () -> Unit) {
         if (downloading != null) {
@@ -374,13 +386,17 @@ object AsrModels {
         }
         if (ready(def)) return
         val dir = dir(def.id); dir.mkdirs()
-        val need = def.files.filter { !existing(def, it) }.sumOf { it.bytes }
+        val missing = def.files.filter { !existing(def, it) }
+        val need = missing.sumOf { it.bytes }
         val free = root.usableSpace
-        if (need + SPACE_MARGIN > free) {
-            lastError = "空间不够：还需要 ${mb(need + SPACE_MARGIN - free)}，模型本身要 ${mb(need)}。删掉一些东西或换个模型再试。"
+        val want = spaceNeeded(missing.map { it.bytes })
+        if (want > free) {
+            lastError = "空间不够：还需要 ${mb(want - free)}，模型本身要 ${mb(need)}。删掉一些东西或换个模型再试。"
             post(after)
             return
         }
+        // what was picked when the download began: only a selection still on that value is taken over at the end
+        val picked = selected()
         val d = Download(def)
         downloading = d
         lastError = null
@@ -388,19 +404,26 @@ object AsrModels {
             val md = runCatching { MessageDigest.getInstance("SHA-256") }.getOrNull()
             try {
                 // one file at a time, in the definition's order (encoder first: the big one, visible progress);
-                // files verified in an earlier attempt are skipped, an interrupted .part of the file is thrown away
+                // files verified in an earlier attempt are skipped, an earlier run's .part resumes where it stopped
                 for ((idx, f) in def.files.withIndex()) {
                     d.fileIdx = idx
                     if (d.stopped) break
-                    if (existing(def, f)) { d.doneBytes += f.bytes; continue }
+                    if (existing(def, f)) { d.baseBytes += f.bytes; d.doneBytes = d.baseBytes; continue }
                     fetch(f, File(dir, f.local + ".part"), d, md)
                     if (d.stopped) break
                     if (!File(dir, f.local + ".part").renameTo(File(dir, f.local))) throw IOException("保存文件失败")
+                    d.baseBytes += f.bytes; d.doneBytes = d.baseBytes
                 }
                 if (d.stopped) return@Thread
                 // a file that failed the checks never got here (fetch throws) → nothing unverified stays behind
-                select(def.id)
-                log("模型下载完成，已选用：${def.label}", null)
+                if (selected() == picked) {
+                    select(def.id)
+                    log("模型下载完成，已选用：${def.label}", null)
+                } else {
+                    // the user picked another model while this ran: the files stay, the choice does not move
+                    lastError = "「${def.label}」下载完成，可在模型页选用。"
+                    log("模型下载完成，但选择已被改动，未切换：${def.label}", null)
+                }
             } catch (e: Throwable) {
                 if (!d.stopped) {
                     d.error = e.message ?: "下载失败"
@@ -408,9 +431,9 @@ object AsrModels {
                 }
                 log("模型下载失败", e)
             } finally {
-                // sweep what a failed or cancelled run leaves: .part files always, and a wrongly sized final file of
-                // this run (an earlier run's verified files stay — the next attempt skips them)
-                def.files.forEach { File(dir, it.local + ".part").delete() }
+                // sweep what a failed or cancelled run leaves: a wrongly sized final file of this run (an earlier
+                // run's verified files stay — the next attempt skips them). The .part files stay too: a cancel, a
+                // lost network or a restarted process resumes from them; fetch deletes one only when it verifies wrong
                 for ((idx, f) in def.files.withIndex()) {
                     val file = File(dir, f.local)
                     if (file.isFile && file.length() != f.bytes && idx >= d.fileIdx) file.delete()
@@ -422,64 +445,137 @@ object AsrModels {
         }, "asr-model-download").start()
     }
 
-    fun cancelDownload() { downloading?.let { it.stopped = true } }
+    fun cancelDownload() {
+        val d = downloading ?: return
+        d.stopped = true
+        // a read is blocked inside HttpURLConnection: disconnecting makes it throw at once instead of after the
+        // 60 s read timeout (the download thread's finally clears `downloading`)
+        d.conn?.disconnect()
+    }
 
     /** the last download failure, shown by the model page until the next attempt (success clears it) */
     @Volatile var lastError: String? = null; private set
 
-    /** A file already on disk with the right size; the `.part` of an interrupted earlier run never counts. */
+    /** A file already on disk with the right size; an interrupted run's `.part` is left alone ([fetch] resumes it). */
     private fun existing(def: AsrModelDef, f: AsrModelDef.FileDef): Boolean {
-        File(dir(def.id), f.local + ".part").delete()
         val file = File(dir(def.id), f.local)
         return file.isFile && file.length() == f.bytes
     }
 
+    /** the user cancelled the download: a mirror will not help, so [firstSuccessful] stops instead of moving on */
+    internal class CancelledDownload : IOException("已取消")
+
     /**
-     * Streams one file to [dst], following redirects by hand (the model hubs 302 onto their CDNs, and
-     * HttpURLConnection only follows redirects that keep the scheme), SHA-256-ing the bytes while they go by, and
-     * checking size and hash when the definition knows them. Throws with a user-readable message on anything wrong.
+     * One pass over a file's addresses: [one] per address, the first that returns wins; a connection or read failure
+     * (and a non-200) moves to the next mirror — the same file, and any one of them may be the reachable one. A
+     * cancel ends it at once. When every address has failed, the failure names the last reason.
+     */
+    internal fun <T> firstSuccessful(urls: List<String>, one: (String) -> T): T {
+        var last: Throwable? = null
+        for (u in urls) {
+            try { return one(u) }
+            catch (e: CancelledDownload) { throw e }
+            catch (e: IOException) { last = e }
+        }
+        throw IOException("所有下载地址都失败了（最后一个：${last?.message ?: "未知原因"}）")
+    }
+
+    /** Where a resume starts: the bytes already in the `.part` when it is short of the whole file, else 0 */
+    internal fun resumeOffset(partLength: Long, expected: Long): Long =
+        if (partLength in 1 until expected) partLength else 0L
+
+    /** Where the server's answer puts the next byte: 206 = it honoured the range, 200 = no resume support, start over */
+    internal fun writeFrom(code: Int, offset: Long): Long = if (code == 206) offset else 0L
+
+    /**
+     * Streams one file to [dst] (the `.part`), one address after another ([firstSuccessful]), SHA-256-ing the bytes
+     * while they go by, and checking size and hash when the definition knows them. A `.part` left by an earlier run
+     * resumes with a Range request where the server supports it; the hash cannot be resumed, so the bytes already
+     * there go through the digest first. Throws with a user-readable message on anything wrong.
      */
     private fun fetch(f: AsrModelDef.FileDef, dst: File, d: Download, md: MessageDigest?) {
-        var url = f.urls.first()
+        firstSuccessful(f.urls) { url ->
+            if (d.stopped) throw CancelledDownload()
+            try {
+                fetchFrom(url, f, dst, d, md)
+            } catch (e: IOException) {
+                if (d.stopped) throw CancelledDownload() // a cancel's disconnect surfaces here too
+                throw e
+            }
+        }
+    }
+
+    /**
+     * [fetch] against one address: the 3xx hops are followed by hand (the model hubs 302 onto their CDNs, and
+     * HttpURLConnection only follows redirects that keep the scheme), then the body is written — appended after the
+     * resumed prefix when the server answers 206, from zero when it answers 200.
+     */
+    private fun fetchFrom(startUrl: String, f: AsrModelDef.FileDef, dst: File, d: Download, md: MessageDigest?) {
+        var url = startUrl
         repeat(6) {
+            val offset = resumeOffset(if (dst.isFile) dst.length() else 0L, f.bytes)
             val c = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15_000; readTimeout = 60_000
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "SimulSub/$userAgent")
+                if (offset > 0L) setRequestProperty("Range", "bytes=$offset-")
             }
+            d.conn = c
             try {
-                when (c.responseCode) {
+                when (val code = c.responseCode) {
                     in 300..399 -> {
                         val loc = c.getHeaderField("Location") ?: throw IOException("服务器没有给出跳转地址")
                         url = URI(url).resolve(loc).toString(); return@repeat
                     }
-                    200 -> {
+                    200, 206 -> {
+                        val from = writeFrom(code, offset)
                         md?.reset()
-                        val seen = c.inputStream.use { input ->
-                            dst.outputStream().use { out ->
+                        // the resumed prefix arrived through an earlier run: feed it before the new bytes
+                        if (from > 0L && md != null) {
+                            dst.inputStream().use { input ->
                                 val buf = ByteArray(256 * 1024)
-                                var s = 0L
+                                var left = from
+                                while (left > 0) {
+                                    val n = input.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
+                                    if (n < 0) break
+                                    md.update(buf, 0, n); left -= n
+                                }
+                            }
+                        }
+                        val seen = c.inputStream.use { input ->
+                            FileOutputStream(dst, from > 0L).use { out ->
+                                val buf = ByteArray(256 * 1024)
+                                var s = from
+                                d.fileBytes = s; d.doneBytes = d.baseBytes + s
                                 while (true) {
-                                    if (d.stopped) throw IOException("已取消")
+                                    if (d.stopped) throw CancelledDownload()
                                     val n = input.read(buf)
                                     if (n < 0) break
                                     out.write(buf, 0, n)
                                     md?.update(buf, 0, n)
-                                    s += n; d.doneBytes += n; d.fileBytes = s
+                                    s += n; d.fileBytes = s; d.doneBytes = d.baseBytes + s
                                 }
                                 s
                             }
                         }
-                        if (f.bytes > 0 && seen != f.bytes) throw IOException("下载不完整（${seen} / ${f.bytes} 字节），请重试")
+                        if (f.bytes > 0 && seen != f.bytes) {
+                            // a truncated body: drop it, the next attempt (or mirror) starts from a clean .part
+                            dst.delete()
+                            throw IOException("下载不完整（${seen} / ${f.bytes} 字节），请重试")
+                        }
                         if (f.sha256 != null && md != null) {
                             val hex = md.digest().joinToString("") { "%02x".format(it) }
-                            if (hex != f.sha256) throw IOException("文件校验不对（SHA-256），请重试；一直失败的话可能是网络被干扰")
+                            if (hex != f.sha256) {
+                                dst.delete() // what came in is not the file: nothing to resume from
+                                throw IOException("文件校验不对（SHA-256），请重试；一直失败的话可能是网络被干扰")
+                            }
                         }
                         return
                     }
-                    else -> throw IOException("下载地址返回 ${c.responseCode}，请稍后再试")
+                    else -> throw IOException("下载地址返回 $code，请稍后再试")
                 }
             } finally {
+                if (d.conn === c) d.conn = null
                 c.disconnect()
             }
         }
@@ -509,9 +605,11 @@ object AsrModels {
 
     /**
      * Copies the picked files into [CUSTOM]'s directory and records their roles in the custom meta; [streaming]
-     * picks the engine (a non-streaming transducer is switched in the page with [setCustomKind]). @return what is
-     * missing or blocks it (nothing starts then), or null once the copy is under way — [after] runs on the UI thread
-     * when it settled: success put the custom model in use, failure leaves none and says why on the page.
+     * picks the engine (a non-streaming transducer is switched in the page with [setCustomKind]). The copy and the
+     * smoke build happen in a staged directory first, so a failure leaves the previous import (if any) untouched.
+     * @return what is missing or blocks it (nothing starts then), or null once the copy is under way — [after] runs on
+     * the UI thread when it settled: success put the custom model in use, failure keeps what was there and says why
+     * on the page.
      */
     fun import(items: List<Source>, streaming: Boolean, after: () -> Unit): String? {
         // one download or import at a time: both settle by putting their model in use (select), and two imports
@@ -529,36 +627,38 @@ object AsrModels {
             return "选重了：${duplicated.joinToString("、") { roleName(it) }} 各选一个就够，请重新选四个正确的文件。"
         importing = true
         Thread({
+            val dir = dir(CUSTOM)
+            // staged beside the live directory (never under its name): only a copy + smoke build that both pass may
+            // replace the previous import, its meta and the selection — a failure deletes this and nothing else
+            val staged = File(root, ".$CUSTOM-import")
             try {
-                val dir = dir(CUSTOM)
-                dir.deleteRecursively(); dir.mkdirs()
+                staged.deleteRecursively(); staged.mkdirs()
                 val names = LinkedHashMap<String, String>()
                 for (role in ROLES) {
-                    // copied one per role, so an unreadable file leaves the previous import deleted and the meta not
-                    // written — the session falls back to another model, and the catch below says what went wrong
-                    names[role] = copy(roles[role]!!, dir)
+                    // copied one per role, so an unreadable file ends the import with the old model still in place
+                    names[role] = copy(roles[role]!!, staged)
                 }
-                saveCustom(CustomModel(if (streaming) KIND_STREAMING else KIND_OFFLINE, names))
-                select(CUSTOM)
+                val meta = CustomModel(if (streaming) KIND_STREAMING else KIND_OFFLINE, names)
                 // smoke-build once NOW, not at the next caption start: a wrong file can only fail here with a
                 // message on the page, and (a bad engine config aside) sherpa-onnx's native code exits the whole
                 // process without saying anything, which the user would only see as captions never starting
                 try {
-                    createAsr(threads = 2).release()
+                    buildCustom(meta, staged, threads = 2).release()
                 } catch (e: Throwable) {
-                    saveCustom(null)
-                    select(BUILTIN)
-                    lastError = "导入的模型没能通过构建检验（${e.message ?: "引擎创建失败"}），已回到默认。换对「识别方式」或换文件再试。"
-                    log("自定义模型导入冒烟检验失败", e)
-                    runCatching { dir.deleteRecursively() } // a model that cannot build is not kept around
+                    throw ImportSmoke(e)
                 }
+                if (dir.exists() && !dir.deleteRecursively()) throw IOException("删不掉原来的自定义模型")
+                if (!staged.renameTo(dir)) throw IOException("保存文件失败")
+                saveCustom(meta)
+                select(CUSTOM)
+            } catch (e: ImportSmoke) {
+                lastError = "导入的模型没能通过构建检验（${e.cause?.message ?: "引擎创建失败"}），原来的模型保留着。换对「识别方式」或换文件再试。"
+                log("自定义模型导入冒烟检验失败", e.cause ?: e)
+                runCatching { staged.deleteRecursively() }
             } catch (e: Throwable) {
-                saveCustom(null)
-                // the copy above deleted the previous import's files: a selection pointing at them falls back
-                if (selected() == CUSTOM) select(BUILTIN)
                 lastError = "导入失败：${e.message ?: "未知原因"}，请重新选四个文件再试。"
                 log("自定义模型导入失败", e)
-                runCatching { dir(CUSTOM).deleteRecursively() } // half-copied files would sit there unlisted
+                runCatching { staged.deleteRecursively() }
             } finally {
                 importing = false
                 post(after)
@@ -566,6 +666,9 @@ object AsrModels {
         }, "asr-model-import").start()
         return null
     }
+
+    /** the staged copy built, but the engine refused it: a separate outcome from a copy that never got that far */
+    private class ImportSmoke(cause: Throwable) : Exception(cause)
 
     /** copies one picked file into [dir] under its own name; a file that cannot be opened or reads empty throws */
     private fun copy(source: Source, dir: File): String {
@@ -577,8 +680,10 @@ object AsrModels {
         return source.name
     }
 
-    /** the room a download wants beyond the model's own bytes (the .part dupe of the biggest file, plus slack) */
-    private const val SPACE_MARGIN = 300L * 1024 * 1024
+    /** Room a download wants beyond its missing bytes: the `.part` of the file being fetched becomes the final file by
+     *  a rename, so no second copy of it is needed; the slack covers the filesystem's own bookkeeping */
+    internal fun spaceNeeded(missing: List<Long>): Long = missing.sum() + SPACE_SLACK
+    private const val SPACE_SLACK = 64L * 1024 * 1024
     private fun mb(b: Long) = when {
         b >= 1_000_000L * 10 -> "${b / 1_000_000L} MB"
         b >= 1_000_000L -> "%.1f MB".format(java.util.Locale.US, b / 1_000_000.0)

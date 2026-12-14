@@ -75,20 +75,38 @@ object AsrCatalog {
     /**
      * Reads the cached list once, at the start-up of a page that may show it: a few KB on the UI thread, and a cold
      * start on no network still knows a remote model id the saved selection may point at ([AsrModels.selectionUsable]).
+     * Only a read that finished (parsed, or no file at all) marks it done; a half-written copy — a fetch replacing
+     * the file — leaves it open for the next page open to retry.
      */
     fun init() {
         if (loaded) return
-        loaded = true
-        runCatching {
-            val f = cacheFile
-            if (f.isFile) {
-                val p = parse(f.readText())
-                fetched = p.models
-                revision = p.revision
-                // when that copy really was fetched, so an old one is still refreshed on the next page open
-                lastOkAt = f.lastModified()
+        if (!this::cacheFile.isInitialized) return // a shell that has not named the file yet: try again next time
+        try {
+            val c = readCache(cacheFile)
+            if (c != null) {
+                fetched = c.models
+                revision = c.revision
+                lastOkAt = c.at
             }
-        }.onFailure { log("缓存的模型清单读不出来", it) }
+            loaded = true
+        } catch (e: Throwable) {
+            log("缓存的模型清单读不出来", e)
+        }
+    }
+
+    /** what [init] takes from the cache file: the list, its revision and when it was written */
+    internal class Cached(val models: List<AsrModelDef>, val revision: String?, val at: Long)
+
+    /**
+     * The cached manifest, or null when there is no file (a normal first start). A file that is there but does not
+     * read or parse throws, so [init] keeps `loaded` false and a later open can retry.
+     * @throws IllegalArgumentException from [parse], or whatever reading the file throws
+     */
+    internal fun readCache(f: File): Cached? {
+        if (!f.isFile) return null
+        val p = parse(f.readText())
+        // a stamp ahead of our clock (a file copied from elsewhere) must not hold off the hourly refresh
+        return Cached(p.models, p.revision, minOf(f.lastModified(), System.currentTimeMillis()))
     }
 
     /** [AsrModels.CATALOG]: the fetched list when there is one, else the code's own */
