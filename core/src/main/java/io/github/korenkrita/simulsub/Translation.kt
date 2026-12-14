@@ -120,10 +120,10 @@ enum class Lang(val code: String, val zh: String, val en: String) {
         /**
          * What the chosen model can hear. Japanese and English first (every model covers them; the older built-in
          * ReazonSpeech had only these two), then what one of the offered models adds (multilingual: zh ru th vi id
-         * ar, Kroko: de). The choice only tells the translator and Jev the language; null = auto: the translator
-         * works it out.
+         * ar, Korean: ko, Kroko: de). The choice only tells the translator and Jev the language; null = auto: the
+         * translator works it out.
          */
-        val SOURCES: List<Lang?> = listOf(JA, EN, ZH, DE, RU, TH, VI, ID, AR, null)
+        val SOURCES: List<Lang?> = listOf(JA, EN, ZH, KO, DE, RU, TH, VI, ID, AR, null)
         fun of(code: String?): Lang? = entries.firstOrNull { it.code == code }
     }
 }

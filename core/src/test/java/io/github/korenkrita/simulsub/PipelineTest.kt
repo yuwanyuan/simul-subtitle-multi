@@ -86,6 +86,8 @@ class PipelineTest {
         assertTrue(done.await(5, TimeUnit.SECONDS))
         p.stop(); p.awaitStopped()
         assertEquals(listOf(1L, 2L, 3L, 4L, 5L), out.filter { it.isFinal }.map { it.segmentId })
+        // translated captions are not source-only: the caption is the translation, the source is a separate line
+        assertTrue(out.filter { it.isFinal }.none { it.sourceOnly })
     }
 
     @Test
@@ -101,6 +103,7 @@ class PipelineTest {
         // the recognised text is both the source and the caption line; nothing was translated
         assertEquals("ja123", out.last().ja)
         assertEquals("ja123", out.last().zh)
+        assertTrue("关闭翻译 must mark the caption source-only", out.last().sourceOnly)
         assertTrue("translator must not be called: ${mt.calls}", mt.calls.isEmpty())
     }
 

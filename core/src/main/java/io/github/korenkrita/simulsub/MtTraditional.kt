@@ -121,11 +121,11 @@ class MtTraditional(
             synchronized(lock) { if (running === calls) running = null }
         }
         if (r.error == "cancelled" || stopped) return failure("cancelled")
-        val text = if (r.status == 200) parse(p, r.body) else null
+        val text = if (r.status == 200) parsedText(p, r.body) else null
         return when {
             r.status != 200 -> MtResult("", 'f', null, null, request = http.body, response = r.body, http = r.status,
                 error = r.error ?: "HTTP ${r.status}")
-            text.isNullOrEmpty() -> MtResult("", 'f', null, null, firstContentMs = r.ms, request = http.body,
+            text == null -> MtResult("", 'f', null, null, firstContentMs = r.ms, request = http.body,
                 response = r.body, http = r.status, error = "bad response")
             else -> MtResult(text, 'e', null, null, firstContentMs = r.ms, request = http.body, response = r.body, http = r.status)
         }
@@ -201,6 +201,14 @@ internal fun parse(provider: MtProvider, body: String?): String? = runCatching {
         MtProvider.ROUTER, MtProvider.BYOK -> null
     }
 }.getOrNull()
+
+/**
+ * The caption text a 200 answer gives: [parse]'s translation when there is something to show. A body of only blanks
+ * (or one [parse] does not recognize) is null, so a channel that answers with nothing is a failed caption and the
+ * router goes on, rather than a blank line on screen.
+ */
+internal fun parsedText(provider: MtProvider, body: String?): String? =
+    parse(provider, body)?.takeIf { it.isNotBlank() }
 
 /** `[{"translations":[{"text":"…"}]}]`: what the Microsoft and Edge endpoints return. */
 private fun firstTranslation(body: String?): String? {

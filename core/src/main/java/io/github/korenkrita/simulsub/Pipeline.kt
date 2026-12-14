@@ -32,6 +32,8 @@ data class Caption(
     val timeEstimated: Boolean = false,
     /** the ASR/MT revision this caption comes from; a checked final is shown as revision + 1 but logged under this */
     val sourceRevision: Int = revision,
+    /** 关闭翻译: the caption is the recognised text itself, shown in the translation's place (a reader renders [ja] there) */
+    val sourceOnly: Boolean = false,
 )
 
 data class Timing(
@@ -797,6 +799,7 @@ class Pipeline(
             job.audioEndAt,
             job.timeEstimated,
             sourceRevision = job.revision,
+            sourceOnly = j.setup.translationOff,
         )
     }
 

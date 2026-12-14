@@ -416,7 +416,7 @@ class CaptionSession(private val host: SessionHost) {
                 target = first.target,
                 judge = first.judge,
                 judgeEnds = jevEnds,
-                checkTranslations = jevCheck && !first.translationOff,
+                checkTranslations = jevCheck,
                 dedupeJoin = first.dedupeJoin,
                 previousSentences = first.previousSentences,
                 setupVersion = first.version,
@@ -446,8 +446,9 @@ class CaptionSession(private val host: SessionHost) {
                     if (v == published || stopping) return@Runnable
                     val s = Snap(prefs, wantJev, inUse)
                     // BYOK is only switched by "保存", which checks the fields; a half-filled one keeps the current setup.
-                    // A traditional channel is ready once a preset target language is chosen.
-                    if (!s.mtReady) return@Runnable
+                    // A traditional channel is ready once a preset target language is chosen. Not ready: say why, so
+                    // the change does not look applied while the old setup stays.
+                    if (!s.mtReady) { notice = s.mtProblem(); refresh(); return@Runnable }
                     val b = make(s, v, wait = false) ?: return@Runnable
                     // the version check and the publication under the lock every change bumps the version under: a newer
                     // change or the session end either comes before (this setup is dropped) or after (it rebuilds again)
@@ -599,8 +600,8 @@ class CaptionSession(private val host: SessionHost) {
 
     private fun onCaption(c: Caption, log: SessionLog?) {
         // a failed translation is kept as shown ("[翻译失败] …"); a segment with nothing to show is not a sentence.
-        // 关闭翻译: no translation line to write (the source is the caption)
-        if (c.isFinal && c.zh.isNotEmpty()) transcript?.sentence(c.segmentId, c.ja, if (c.zh == c.ja) "" else c.zh)
+        // 关闭翻译 still keeps the recognised sentence in the transcript, with no translation line (sourceOnly)
+        if (c.isFinal && c.zh.isNotEmpty()) transcript?.sentence(c.segmentId, c.ja, if (c.sourceOnly) "" else c.zh)
         val t = c.timing
         // timings only: the text of what was said stays out of logcat (it goes to the session log when that is on)
         host.logInfo("seg=${c.segmentId}.${c.revision}${if (c.isFinal) "F" else "d"} audio=${t.audioMs} wait=${t.segmentWaitMs} " +
@@ -623,9 +624,11 @@ class CaptionSession(private val host: SessionHost) {
         val shown = board.snapshot().let { s -> if (prefs.finalOnly) s.filter { it.isFinal } else s }
         val showJa = prefs.showJa
         val translationOff = prefs.translationOff
-        // 关闭翻译: the recognised text is the only line, in the translation's place (its larger size and colour)
+        // 关闭翻译: the recognised text is the only line, in the translation's place (its larger size and colour).
+        // Read per caption, not from the current switch: a line made with translation off stays source-only when it is
+        // turned back on, instead of showing the recognised text again as its own translation.
         val lines = shown.map {
-            if (translationOff) CaptionLine(it.ja?.takeIf { ja -> ja.isNotEmpty() } ?: it.zh, null, it.isFinal, it.segmentId)
+            if (it.sourceOnly) CaptionLine(it.ja?.takeIf { ja -> ja.isNotEmpty() } ?: it.zh, null, it.isFinal, it.segmentId)
             else CaptionLine(it.zh, if (showJa) it.ja else null, it.isFinal, it.segmentId)
         }
         // status messages (loading, errors, overload) always show; timings only when enabled in settings
@@ -691,7 +694,11 @@ class CaptionSession(private val host: SessionHost) {
             }
             "showJa", "showStats", "finalOnly" -> refresh()
             // re-render the lines already on the board as source-only text, then rebuild for the next sentence
-            "translationOff" -> { refresh(); order?.changed(); onSetupChange?.invoke() }
+            "translationOff" -> {
+                // like a newer BYOK save: a probe of the old profile is pointless (and billed) once translation is off
+                refresh(); synchronized(cancelLock) { probing?.cancel() }
+                order?.changed(); onSetupChange?.invoke()
+            }
             "keepSentences", "keepChars" -> main.post { if (board.setLimits(prefs.keepSentences, prefs.keepChars)) refresh() }
             // translation settings: the session rebuilds its setup off the UI thread, from the next sentence on
             in setupKeys -> { order?.changed(); onSetupChange?.invoke() }
@@ -775,7 +782,7 @@ class CaptionSession(private val host: SessionHost) {
         // Apple silicon: four of the performance cores (M4 Pro: a 7 s recognition 53 -> 44 ms against 2 threads; 6 gave
         // 41 ms), and four threads on a Windows PC too. 8 Gen 3 (1×X4 + 5×A720 + 2×A520): four threads fit on the big
         // cores; not measured on a phone.
-        private const val ASR_THREADS = 4
+        const val ASR_THREADS = 4
         private const val DRAIN_TIMEOUT_MS = 60_000L
         /** How long after a sentence-end candidate to wait for Jev before finalizing (ASR ~0.1 s + Jev p90 ~0.7 s). */
         private const val JEV_WAIT_MS = 1_000

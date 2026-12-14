@@ -81,6 +81,19 @@ class MtTraditionalTest {
     }
 
     @Test
+    fun aBlank200AnswerIsAFailureNotABlankCaption() {
+        // a channel that answers 200 with nothing to show: an empty text, or one of only blanks/newlines, is bad response
+        assertNull(parsedText(MtProvider.EDGE, """[{"translations":[{"text":""}]}]"""))
+        assertNull(parsedText(MtProvider.MICROSOFT_ANDROID, """[{"translations":[{"text":" \n "}]}]"""))
+        assertNull(parsedText(MtProvider.VOLCANO, """{"translation":"   "}"""))
+        assertNull(parsedText(MtProvider.YOUDAO_DICT, """{"translateResult":[[{"tgt":"  "}]]}"""))
+        // a body that is not the channel's shape was already null and stays so
+        assertNull(parsedText(MtProvider.VOLCANO, """[{"translations":[{"text":"你好"}]}]"""))
+        // a real answer goes through unchanged
+        assertEquals("你好", parsedText(MtProvider.EDGE, """[{"translations":[{"text":"你好"}]}]"""))
+    }
+
+    @Test
     fun aTypedTargetCannotUseTheTraditionalChannels() {
         for (p in MtProvider.TRADITIONAL) {
             assertNull(p.label, buildRequest(p, "x", null, Target.custom("粤语")!!))

@@ -3,6 +3,7 @@ package io.github.korenkrita.simulsub
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -72,6 +73,7 @@ class CaptionSessionTest {
         override val finalOnly = false
         override val showJa = true
         override val showStats = false
+        @Volatile override var translationOff = false
         @Volatile override var scene = Scene.GENERAL
         override val sourceLang: Lang? = Lang.JA
         override val targetLang = Target.ZH
@@ -326,6 +328,31 @@ class CaptionSessionTest {
         while (host.lines.count { it.isFinal } < 2 && monoMs() - t0 < 20_000) Thread.sleep(20)
         assertEquals(2, host.lines.count { it.isFinal })
         assertTrue(systems.drop(before).isNotEmpty() && systems.drop(before).all { "VTuber" in it })
+        host.post { s.stop() }
+        assertTrue(host.released.await(10, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun aSourceOnlyCaptionStaysSourceOnlyAfterTranslationComesBack() {
+        val audio = ScriptedAudio()
+        val host = FakeHost(FakeAudio(0f, null), source = audio)
+        host.prefs.translationOff = true // the session starts with translation off
+        val s = CaptionSession(host)
+        host.post { s.start() }
+        audio.push(false, 512); audio.push(true, 1500); audio.push(false, 2000)
+        val t0 = monoMs()
+        while (host.lines.none { it.isFinal } && monoMs() - t0 < 10_000) Thread.sleep(20)
+        // 关闭翻译: the recognised text is the only line, in the translation's place
+        val off = host.lines.last { it.isFinal }
+        assertEquals("テスト", off.zh); assertNull(off.ja)
+        // the user turns translation back on: the setup rebuilds for the next sentence, but the line already on the
+        // board keeps its own rendering (ja stays null), so the recognised text is not shown again as its translation
+        host.prefs.translationOff = false
+        host.post { s.prefChanged("translationOff") }
+        Thread.sleep(300) // the rebuild and its refresh run off this thread
+        host.settle()
+        val back = host.lines.last { it.isFinal }
+        assertEquals("テスト", back.zh); assertNull(back.ja)
         host.post { s.stop() }
         assertTrue(host.released.await(10, TimeUnit.SECONDS))
     }

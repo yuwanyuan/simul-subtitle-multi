@@ -158,6 +158,15 @@ class TranslationTest {
     }
 
     @Test
+    fun koreanIsOfferedAsASourceLanguageWithAutoStillLast() {
+        // Korean models are offered, so KO must be selectable as what the video speaks; it sits with the other model
+        // languages (after the three every model covers, before Kroko's German), and auto stays the last entry
+        assertTrue(Lang.SOURCES.contains(Lang.KO))
+        assertEquals(Lang.KO, Lang.SOURCES[Lang.SOURCES.indexOf(Lang.ZH) + 1])
+        assertNull(Lang.SOURCES.last())
+    }
+
+    @Test
     fun fixNotesWithJapaneseExamplesOnlyForJapaneseToChinese() {
         assertEquals(FIX_NOTES["negation"], fixNote("negation", Lang.JA, Target.ZH))
         assertEquals(FIX_NOTES_GENERAL["negation"], fixNote("negation", Lang.EN, Target.ZH))
